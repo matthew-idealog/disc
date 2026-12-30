@@ -509,6 +509,7 @@ name = "disc"
 version = "0.1.0-rc.21"
 dependencies = [
  "anyhow",
+ "base64",
  "clap",
  "cpal",
  "crossterm",
@@ -518,6 +519,7 @@ dependencies = [
  "os_pipe",
  "rand 0.8.6",
  "ratatui",
+ "regex",
  "reqwest",
  "rodio",
  "serde",

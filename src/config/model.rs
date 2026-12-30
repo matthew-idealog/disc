@@ -12,6 +12,50 @@ pub struct ServerConfig {
     pub search_timeout_seconds: u64,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum QobuzQuality {
+    /// Highest rate the current output device can use.
+    #[default]
+    Auto,
+    Mp3,
+    Cd,
+    Hires96,
+    Hires192,
+}
+
+impl QobuzQuality {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "mp3" => Some(Self::Mp3),
+            "cd" => Some(Self::Cd),
+            "96" => Some(Self::Hires96),
+            "192" => Some(Self::Hires192),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "auto (follows output device)",
+            Self::Mp3 => "MP3 320 kbps",
+            Self::Cd => "FLAC 16-bit/44.1 kHz",
+            Self::Hires96 => "FLAC 24-bit up to 96 kHz",
+            Self::Hires192 => "FLAC 24-bit up to 192 kHz",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QobuzConfig {
+    pub app_id: String,
+    pub app_secret: String,
+    pub user_auth_token: String,
+    #[serde(default)]
+    pub quality: QobuzQuality,
+}
+
 fn default_theme() -> String {
     // Style 4 is the preferred default for new installs: multi-soft.
     "multi-soft".to_string()
@@ -81,15 +125,17 @@ pub struct AppConfig {
     pub media_keys_enabled: bool,
     #[serde(default = "default_search_timeout_seconds")]
     pub search_timeout_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qobuz: Option<QobuzConfig>,
 }
 
 
 pub fn is_reserved_server_alias(alias: &str) -> bool {
-    matches!(alias.trim().to_lowercase().as_str(), "h" | "k" | "kill" | "cancel" | "timeout" | "server-timeout" | "all" | "s" | "al" | "ar" | "art" | "tr" | "i" | "sh" | "so" | "unsh" | "v" | "qf" | "ss" | "rs" | "msg" | "pl" | "diag" | "doc" | "gap" | "gapless" | "mk" | "media" | "media-keys" | "mediakeys")
+    matches!(alias.trim().to_lowercase().as_str(), "h" | "k" | "kill" | "cancel" | "timeout" | "server-timeout" | "all" | "s" | "al" | "ar" | "art" | "tr" | "i" | "sh" | "so" | "unsh" | "v" | "qf" | "ss" | "rs" | "msg" | "pl" | "diag" | "doc" | "gap" | "gapless" | "mk" | "media" | "media-keys" | "mediakeys" | "qb" | "qobuz")
 }
 
 pub fn reserved_server_aliases_label() -> &'static str {
-    "h, k, kill, cancel, timeout, server-timeout, all, s, al, ar, art, tr, i, sh, so, unsh, v, qf, ss, rs, msg, pl, diag, doc, gap, gapless, mk, media, media-keys"
+    "h, k, kill, cancel, timeout, server-timeout, all, s, al, ar, art, tr, i, sh, so, unsh, v, qf, ss, rs, msg, pl, diag, doc, gap, gapless, mk, media, media-keys, qb, qobuz"
 }
 
 impl Default for AppConfig {
@@ -109,6 +155,7 @@ impl Default for AppConfig {
             gapless_playback: default_gapless_playback(),
             media_keys_enabled: default_media_keys_enabled(),
             search_timeout_seconds: default_search_timeout_seconds(),
+            qobuz: None,
         }
     }
 }

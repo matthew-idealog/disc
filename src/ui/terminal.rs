@@ -1,9 +1,13 @@
+mod music_source;
+mod qobuz_command;
 mod scan_command;
 
 use crate::config::model::{is_reserved_server_alias, reserved_server_aliases_label, AppConfig, ServerConfig};
 use crate::config::store::ConfigStore;
 use crate::media_controls::{MediaIntegration, MediaKeyCommand, MediaPlaybackStatus, NowPlaying};
-use crate::playback::engine::{PlaybackAudioStatus, PlaybackEngine, PlaybackState, PlaybackTrack};
+use crate::playback::engine::{PlaybackAudioStatus, PlaybackEngine, PlaybackState, PlaybackTrack, StreamSource};
+use crate::qobuz::{self, catalog::{parse_search, QobuzCatalog}, stream::QobuzStream};
+use music_source::MusicSource;
 use crate::subsonic::client::{DownloadBinary, QueueTrack, ResultKind, SearchResultItem, SubsonicClient};
 use anyhow::Result;
 use std::io::BufRead;
@@ -2847,6 +2851,9 @@ impl AppState {
     }
 
     fn target_client(&self, explicit_target: Option<&str>) -> Result<SubsonicClient> {
+        if explicit_target.is_some_and(qobuz::is_qobuz_alias) {
+            anyhow::bail!("That is not available for Qobuz items.");
+        }
         let server = match explicit_target {
             Some(target) => self.config.find_server(target).cloned(),
             None => self.config.primary_server().cloned(),
@@ -3903,6 +3910,10 @@ async fn handle_command(app: &mut AppState, command: &str) -> Result<()> {
     }
 
     if handle_playback_command(app, command)? {
+        return Ok(());
+    }
+
+    if qobuz_command::handle_qobuz_command(app, command)? {
         return Ok(());
     }
 
@@ -6470,14 +6481,18 @@ fn play_queue_index(app: &mut AppState, index: usize) -> Result<()> {
 }
 
 fn playback_track_for_queue_item(app: &AppState, track: &QueueTrack) -> Result<PlaybackTrack> {
-    let client = app.target_client(Some(&track.server_alias))?;
+    let source = if qobuz::is_qobuz_alias(&track.server_alias) {
+        StreamSource::Qobuz(QobuzStream { config: app.qobuz_config()?, track_id: track.id.clone() })
+    } else {
+        StreamSource::Url(app.target_client(Some(&track.server_alias))?.stream_url(&track.id))
+    };
     Ok(PlaybackTrack {
         id: track.id.clone(),
         title: track.title.clone(),
         artist: track.artist.clone(),
         album: track.album.clone(),
         server_alias: track.server_alias.clone(),
-        stream_url: client.stream_url(&track.id),
+        source,
     })
 }
 
@@ -8346,10 +8361,10 @@ fn split_server_prefix<'a>(app: &'a AppState, command: &'a str) -> Option<(&'a s
     if remainder.is_empty() {
         return None;
     }
-    if is_reserved_server_alias(first) {
+    if is_reserved_server_alias(first) && !qobuz::is_qobuz_alias(first) {
         return None;
     }
-    if app.config.find_server(first).is_some() {
+    if app.config.find_server(first).is_some() || qobuz::is_qobuz_alias(first) {
         Some((first, remainder))
     } else {
         None
@@ -9780,7 +9795,9 @@ async fn run_all_search_task(config: AppConfig, command: String) -> Result<Searc
     if trimmed.is_empty() {
         anyhow::bail!("Usage: all <search command>, for example: all s deep, all al hazards, all tr love, all pl favourites");
     }
-    if config.servers.is_empty() {
+    // Qobuz joins only the plain searches it understands.
+    let qobuz_search = config.qobuz.clone().zip(parse_search(trimmed));
+    if config.servers.is_empty() && qobuz_search.is_none() {
         anyhow::bail!("No servers are configured. Use add-server to configure your first Subsonic server.");
     }
 
@@ -9802,6 +9819,16 @@ async fn run_all_search_task(config: AppConfig, command: String) -> Result<Searc
         }
     }
 
+    let mut source_count = servers.len();
+    if let Some((qobuz_config, (kind, query))) = qobuz_search {
+        recognized = true;
+        source_count += 1;
+        match QobuzCatalog::new(qobuz_config).search(kind, &query).await {
+            Ok(items) => append_unique_results(&mut combined, &mut seen, items, usize::MAX),
+            Err(error) => errors.push(format!("{}: {}", qobuz::ALIAS, error)),
+        }
+    }
+
     if !recognized {
         anyhow::bail!("Usage: all <search command>, for example: all s deep, all al hazards, all tr love, all pl favourites");
     }
@@ -9815,7 +9842,7 @@ async fn run_all_search_task(config: AppConfig, command: String) -> Result<Searc
 
     Ok(SearchTaskSuccess {
         server_alias: "all".to_string(),
-        title: all_search_title(trimmed, servers.len()),
+        title: all_search_title(trimmed, source_count),
         items: combined,
         multi_server: true,
         errors,
@@ -9826,6 +9853,19 @@ async fn run_all_search_task(config: AppConfig, command: String) -> Result<Searc
 async fn run_single_search_task(config: AppConfig, explicit_server: Option<String>, command: String) -> Result<SearchTaskSuccess> {
     let (search_command, queue_action) = strip_trailing_search_queue_action(command.as_str());
     let trimmed = search_command.trim();
+    if explicit_server.as_deref().is_some_and(qobuz::is_qobuz_alias) {
+        let config = config.qobuz.clone().ok_or_else(|| anyhow::anyhow!("Qobuz is not set up. Quit and run 'disc qobuz-login'."))?;
+        let (kind, query) = parse_search(trimmed)
+            .ok_or_else(|| anyhow::anyhow!("Qobuz supports: qb s|al|ar|tr <query>. See help qobuz."))?;
+        return Ok(SearchTaskSuccess {
+            server_alias: qobuz::ALIAS.to_string(),
+            title: format!("Qobuz search: {}", query),
+            items: QobuzCatalog::new(config).search(kind, &query).await?,
+            multi_server: false,
+            errors: Vec::new(),
+            queue_action,
+        });
+    }
     let server = match explicit_server.as_deref() {
         Some(alias) => config.find_server(alias).cloned().ok_or_else(|| anyhow::anyhow!("No such server: {}", alias))?,
         None => config.primary_server().cloned().ok_or_else(|| anyhow::anyhow!("No primary server configured. Use add-server first."))?,
@@ -11445,7 +11485,7 @@ async fn collect_tracks_from_result_indices(app: &AppState, indices: &[usize]) -
             .and_then(|results| results.items.get(idx))
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("No result at absolute index {}", idx + 1))?;
-        let client = app.target_client(Some(&item.server_alias))?;
+        let client = app.music_source(&item.server_alias)?;
         match item.kind {
             ResultKind::Track => {
                 if let Some(id) = item.target_id {
@@ -11490,7 +11530,7 @@ async fn handle_result_selection(app: &mut AppState, index: usize) -> Result<()>
         }
     };
 
-    let client = app.target_client(Some(&selected.server_alias))?;
+    let client = app.music_source(&selected.server_alias)?;
     match selected.kind {
         ResultKind::Album => play_album_result(app, &client, &selected).await?,
         ResultKind::Playlist => play_playlist_result(app, &client, &selected).await?,
@@ -11533,7 +11573,7 @@ async fn handle_result_explore(app: &mut AppState, index: usize) -> Result<()> {
         }
     };
 
-    let client = app.target_client(Some(&selected.server_alias))?;
+    let client = app.music_source(&selected.server_alias)?;
     match selected.kind {
         ResultKind::Album => {
             if let Some(id) = selected.target_id {
@@ -11601,7 +11641,7 @@ async fn handle_result_explore(app: &mut AppState, index: usize) -> Result<()> {
     Ok(())
 }
 
-async fn play_album_result(app: &mut AppState, client: &SubsonicClient, selected: &SearchResultItem) -> Result<()> {
+async fn play_album_result(app: &mut AppState, client: &MusicSource, selected: &SearchResultItem) -> Result<()> {
     let Some(id) = selected.target_id.as_deref() else {
         app.push_message(format!("Album '{}' has no album id to play.", selected.title));
         return Ok(());
@@ -11636,7 +11676,7 @@ async fn play_album_result(app: &mut AppState, client: &SubsonicClient, selected
     autoplay_after_queue_change(app, true, true)
 }
 
-async fn play_playlist_result(app: &mut AppState, client: &SubsonicClient, selected: &SearchResultItem) -> Result<()> {
+async fn play_playlist_result(app: &mut AppState, client: &MusicSource, selected: &SearchResultItem) -> Result<()> {
     let Some(id) = selected.target_id.as_deref() else {
         app.push_message(format!("Playlist '{}' has no playlist id to play.", selected.title));
         return Ok(());

@@ -2,6 +2,7 @@ mod app;
 mod config;
 mod media_controls;
 mod playback;
+mod qobuz;
 mod subsonic;
 mod ui;
 
@@ -50,6 +51,16 @@ enum Commands {
     Ping {
         target: Option<String>,
     },
+    /// Experimental: store Qobuz credentials. Prompts for the web player auth token.
+    QobuzLogin {
+        /// Use this app id instead of reading it from the web player.
+        #[arg(long, requires = "app_secret")]
+        app_id: Option<String>,
+        #[arg(long, requires = "app_id")]
+        app_secret: Option<String>,
+    },
+    /// Remove stored Qobuz credentials.
+    QobuzLogout,
 }
 
 #[tokio::main]
@@ -152,6 +163,29 @@ async fn main() -> Result<()> {
             let client = SubsonicClient::new(server);
             let response = client.ping().await?;
             println!("Ping OK: {}", response);
+        }
+        Commands::QobuzLogin { app_id, app_secret } => {
+            println!("Sign in at https://play.qobuz.com, open the browser developer tools, and copy the");
+            println!("X-User-Auth-Token request header from any api.json request.");
+            println!("Paste the token and press Enter:");
+            let mut token = String::new();
+            std::io::stdin().read_line(&mut token)?;
+            let login = qobuz::login::login(&token, app_id.zip(app_secret)).await?;
+            let mut cfg = store.load()?;
+            let mut qobuz = login.config;
+            qobuz.quality = cfg.qobuz.map(|old| old.quality).unwrap_or_default();
+            cfg.qobuz = Some(qobuz);
+            store.save(&cfg)?;
+            println!("Qobuz credentials saved to {}", store.path().display());
+            if login.preview_only {
+                println!("Warning: Qobuz only offered a preview. This account may have no streaming subscription.");
+            }
+        }
+        Commands::QobuzLogout => {
+            let mut cfg = store.load()?;
+            cfg.qobuz = None;
+            store.save(&cfg)?;
+            println!("Qobuz credentials removed.");
         }
     }
 

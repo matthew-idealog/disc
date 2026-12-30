@@ -51,6 +51,16 @@ own module rather than adding more inline code to `engine.rs`.
 
 **Status:** open, low priority. Logged 2026-10-05.
 
+### TD-3 — Audio output is 16-bit, so Qobuz hi-res is not played at full resolution
+**Violates:** nothing structural; a limitation of the audio library.
+
+rodio 0.19 decodes FLAC to `i16`, discarding the low 8 bits of 24-bit streams, and resamples to
+the output device's default rate. Fixing it means upgrading rodio (or decoding with symphonia)
+in `src/playback/engine.rs`. Related to TD-2: whole-file buffering hurts more for hi-res, where
+a single track can be well over 100 MB.
+
+**Status:** open. Logged 2026-12-30.
+
 ---
 
 *Note (2026-10-05):* slow playback starts on macOS were caused by `base_url` being a dynamic-DNS

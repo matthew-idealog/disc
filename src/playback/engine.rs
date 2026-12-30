@@ -1,3 +1,4 @@
+use crate::qobuz::stream::QobuzStream;
 use anyhow::{anyhow, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait};
 use reqwest::blocking::Client;
@@ -13,7 +14,14 @@ pub struct PlaybackTrack {
     pub artist: String,
     pub album: String,
     pub server_alias: String,
-    pub stream_url: String,
+    pub source: StreamSource,
+}
+
+#[derive(Clone, Debug)]
+pub enum StreamSource {
+    Url(String),
+    /// Resolved on the fetching thread because Qobuz stream URLs expire.
+    Qobuz(QobuzStream),
 }
 
 impl PlaybackTrack {
@@ -1019,8 +1027,16 @@ fn validate_preloaded_audio(bytes: &[u8]) -> std::result::Result<Option<Duration
 }
 
 fn download_track_bytes(http: &Client, track: &PlaybackTrack) -> Result<Vec<u8>> {
+    let url = match &track.source {
+        StreamSource::Url(url) => url,
+        StreamSource::Qobuz(stream) => {
+            // Only the message reaches the screen, so keep the cause in it.
+            return crate::qobuz::stream::fetch(http, stream)
+                .map_err(|error| anyhow!("Could not stream {}: {:#}", track.label(), error));
+        }
+    };
     let bytes = http
-        .get(&track.stream_url)
+        .get(url)
         .send()
         .with_context(|| format!("Could not reach stream for {}", track.label()))?
         .error_for_status()
