@@ -9325,11 +9325,12 @@ async fn random_tracks_for_genres(
     Ok((tracks.iter().map(queue_track_to_result_item).collect(), genre_names))
 }
 
+fn is_starred_command(command: &str) -> bool {
+    ["starred", "favorites", "favourites", "favs"].iter().any(|word| command.eq_ignore_ascii_case(word))
+}
+
 async fn collect_search_items_for_client(app: &mut AppState, client: &SubsonicClient, trimmed: &str) -> Result<Option<Vec<SearchResultItem>>> {
-    if trimmed.eq_ignore_ascii_case("starred")
-        || trimmed.eq_ignore_ascii_case("favorites")
-        || trimmed.eq_ignore_ascii_case("favourites")
-        || trimmed.eq_ignore_ascii_case("favs")
+    if is_starred_command(trimmed)
     {
         return Ok(Some(client.get_starred2().await?));
     }
@@ -9488,10 +9489,7 @@ fn all_search_title(command: &str, server_count: usize) -> String {
     if parse_random_request(trimmed).ok().flatten().is_some() {
         return format!("All-server random results ({} servers)", server_count);
     }
-    if trimmed.eq_ignore_ascii_case("starred")
-        || trimmed.eq_ignore_ascii_case("favorites")
-        || trimmed.eq_ignore_ascii_case("favourites")
-        || trimmed.eq_ignore_ascii_case("favs")
+    if is_starred_command(trimmed)
     {
         return format!("All-server starred items ({} servers)", server_count);
     }
@@ -9796,8 +9794,9 @@ async fn run_all_search_task(config: AppConfig, command: String) -> Result<Searc
         anyhow::bail!("Usage: all <search command>, for example: all s deep, all al hazards, all tr love, all pl favourites");
     }
     // Qobuz joins only the plain searches it understands.
-    let qobuz_search = config.qobuz.clone().zip(parse_search(trimmed));
-    if config.servers.is_empty() && qobuz_search.is_none() {
+    let qobuz_search = parse_search(trimmed);
+    let qobuz_config = config.qobuz.clone().filter(|_| qobuz_search.is_some() || is_starred_command(trimmed));
+    if config.servers.is_empty() && qobuz_config.is_none() {
         anyhow::bail!("No servers are configured. Use add-server to configure your first Subsonic server.");
     }
 
@@ -9820,10 +9819,15 @@ async fn run_all_search_task(config: AppConfig, command: String) -> Result<Searc
     }
 
     let mut source_count = servers.len();
-    if let Some((qobuz_config, (kind, query))) = qobuz_search {
+    if let Some(qobuz_config) = qobuz_config {
         recognized = true;
         source_count += 1;
-        match QobuzCatalog::new(qobuz_config).search(kind, &query).await {
+        let catalog = QobuzCatalog::new(qobuz_config);
+        let found = match qobuz_search {
+            Some((kind, query)) => catalog.search(kind, &query).await,
+            None => catalog.favourites().await,
+        };
+        match found {
             Ok(items) => append_unique_results(&mut combined, &mut seen, items, usize::MAX),
             Err(error) => errors.push(format!("{}: {}", qobuz::ALIAS, error)),
         }
@@ -9855,12 +9859,18 @@ async fn run_single_search_task(config: AppConfig, explicit_server: Option<Strin
     let trimmed = search_command.trim();
     if explicit_server.as_deref().is_some_and(qobuz::is_qobuz_alias) {
         let config = config.qobuz.clone().ok_or_else(|| anyhow::anyhow!("Qobuz is not set up. Quit and run 'disc qobuz-login'."))?;
-        let (kind, query) = parse_search(trimmed)
-            .ok_or_else(|| anyhow::anyhow!("Qobuz supports: qb s|al|ar|tr <query>. See help qobuz."))?;
+        let catalog = QobuzCatalog::new(config);
+        let (title, items) = if is_starred_command(trimmed) {
+            ("Qobuz favourites".to_string(), catalog.favourites().await?)
+        } else {
+            let (kind, query) = parse_search(trimmed)
+                .ok_or_else(|| anyhow::anyhow!("Qobuz supports: qb s|al|ar|tr <query> and qb starred. See help qobuz."))?;
+            (format!("Qobuz search: {}", query), catalog.search(kind, &query).await?)
+        };
         return Ok(SearchTaskSuccess {
             server_alias: qobuz::ALIAS.to_string(),
-            title: format!("Qobuz search: {}", query),
-            items: QobuzCatalog::new(config).search(kind, &query).await?,
+            title,
+            items,
             multi_server: false,
             errors: Vec::new(),
             queue_action,
@@ -9979,10 +9989,7 @@ async fn search3_kind_with_optional_wildcard_task(
 }
 
 async fn collect_search_items_for_client_task(client: &SubsonicClient, trimmed: &str) -> Result<Option<(Vec<SearchResultItem>, String)>> {
-    if trimmed.eq_ignore_ascii_case("starred")
-        || trimmed.eq_ignore_ascii_case("favorites")
-        || trimmed.eq_ignore_ascii_case("favourites")
-        || trimmed.eq_ignore_ascii_case("favs")
+    if is_starred_command(trimmed)
     {
         let items = client.get_starred2().await?;
         return Ok(Some((items, format!("Starred items on {}", client.alias()))));
@@ -10207,10 +10214,7 @@ async fn execute_search_command(app: &mut AppState, explicit_server: Option<&str
     let client = app.target_client(explicit_server)?;
     let trimmed = search_command.trim();
 
-    if trimmed.eq_ignore_ascii_case("starred")
-        || trimmed.eq_ignore_ascii_case("favorites")
-        || trimmed.eq_ignore_ascii_case("favourites")
-        || trimmed.eq_ignore_ascii_case("favs")
+    if is_starred_command(trimmed)
     {
         let items = client.get_starred2().await?;
         let state = ResultsState::new(
@@ -10478,12 +10482,8 @@ async fn handle_star_command(app: &mut AppState, args: &str, starred: bool) -> R
             app.push_message("No current queue item to update.".to_string());
             return Ok(());
         };
-        let client = app.target_client(Some(&track.server_alias))?;
-        if starred {
-            client.star_track(&track.id).await?;
-        } else {
-            client.unstar_track(&track.id).await?;
-        }
+        let source = app.music_source(&track.server_alias)?;
+        source.set_starred(ResultKind::Track, &track.id, starred).await?;
         app.push_message(format!("{}red current track: {}", if starred { "Star" } else { "Unstar" }, app.track_label(&track)));
         return Ok(());
     }
@@ -10534,12 +10534,8 @@ async fn handle_star_recent_items(app: &mut AppState, args: &str, starred: bool)
             app.push_message(format!("No playback-history track at number {}.", idx + 1));
             continue;
         };
-        let client = app.target_client(Some(&track.server_alias))?;
-        if starred {
-            client.star_track(&track.id).await?;
-        } else {
-            client.unstar_track(&track.id).await?;
-        }
+        let source = app.music_source(&track.server_alias)?;
+        source.set_starred(ResultKind::Track, &track.id, starred).await?;
         updated += 1;
     }
 
@@ -10569,12 +10565,8 @@ async fn handle_star_queue_items(app: &mut AppState, args: &str, starred: bool) 
             app.push_message(format!("No queue item at number {}.", idx + 1));
             continue;
         };
-        let client = app.target_client(Some(&track.server_alias))?;
-        if starred {
-            client.star_track(&track.id).await?;
-        } else {
-            client.unstar_track(&track.id).await?;
-        }
+        let source = app.music_source(&track.server_alias)?;
+        source.set_starred(ResultKind::Track, &track.id, starred).await?;
         updated += 1;
     }
 
@@ -10611,7 +10603,7 @@ async fn handle_star_result_items(app: &mut AppState, args: &str, starred: bool)
 
     let action = if starred { "Starred" } else { "Unstarred" };
     if skipped > 0 {
-        app.push_message(format!("{} {} item(s); skipped {} item(s) that Subsonic cannot star directly.", action, updated, skipped));
+        app.push_message(format!("{} {} item(s); skipped {} item(s) that cannot be starred directly.", action, updated, skipped));
     } else {
         app.push_message(format!("{} {} item(s).", action, updated));
     }
@@ -10626,34 +10618,7 @@ async fn apply_star_to_result_item(app: &AppState, item: &SearchResultItem, star
         return Ok(false);
     }
 
-    let client = app.target_client(Some(&item.server_alias))?;
-    match item.kind {
-        ResultKind::Track => {
-            if starred {
-                client.star_track(id).await?;
-            } else {
-                client.unstar_track(id).await?;
-            }
-            Ok(true)
-        }
-        ResultKind::Album => {
-            if starred {
-                client.star_album(id).await?;
-            } else {
-                client.unstar_album(id).await?;
-            }
-            Ok(true)
-        }
-        ResultKind::Artist => {
-            if starred {
-                client.star_artist(id).await?;
-            } else {
-                client.unstar_artist(id).await?;
-            }
-            Ok(true)
-        }
-        ResultKind::Playlist | ResultKind::Genre | ResultKind::Section => Ok(false),
-    }
+    app.music_source(&item.server_alias)?.set_starred(item.kind.clone(), id, starred).await
 }
 
 fn show_download_help(app: &mut AppState) {

@@ -51,13 +51,20 @@ impl QobuzCatalog {
         Self { config, http }
     }
 
-    async fn get(&self, endpoint: &str, query: &[(&str, &str)]) -> Result<Value> {
-        let response = self
-            .http
-            .get(format!("{}/{}", api::BASE_URL, endpoint))
+    pub(super) async fn get(&self, endpoint: &str, query: &[(&str, &str)]) -> Result<Value> {
+        let url = format!("{}/{}", api::BASE_URL, endpoint);
+        self.send(endpoint, self.http.get(url).query(query)).await
+    }
+
+    pub(super) async fn post(&self, endpoint: &str, form: &[(&str, &str)]) -> Result<Value> {
+        let url = format!("{}/{}", api::BASE_URL, endpoint);
+        self.send(endpoint, self.http.post(url).form(form)).await
+    }
+
+    async fn send(&self, endpoint: &str, request: reqwest::RequestBuilder) -> Result<Value> {
+        let response = request
             .header(api::APP_ID_HEADER, &self.config.app_id)
             .header(api::TOKEN_HEADER, &self.config.user_auth_token)
-            .query(query)
             .send()
             .await
             .context("Could not reach Qobuz")?;
@@ -133,7 +140,7 @@ pub fn track_result(track: &QueueTrack) -> SearchResultItem {
     )
 }
 
-fn album_result(album: &Value) -> SearchResultItem {
+pub(super) fn album_result(album: &Value) -> SearchResultItem {
     result(
         ResultKind::Album,
         full_title(album),
@@ -142,7 +149,7 @@ fn album_result(album: &Value) -> SearchResultItem {
     )
 }
 
-fn artist_result(artist: &Value) -> SearchResultItem {
+pub(super) fn artist_result(artist: &Value) -> SearchResultItem {
     result(ResultKind::Artist, text(&artist["name"]), "artist".to_string(), id_of(artist))
 }
 
@@ -158,7 +165,7 @@ fn result(kind: ResultKind, title: String, subtitle: String, target_id: Option<S
 }
 
 /// `parent` is the album for `album/get` rows, which carry no album object of their own.
-fn queue_track(track: &Value, parent: Option<&Value>) -> QueueTrack {
+pub(super) fn queue_track(track: &Value, parent: Option<&Value>) -> QueueTrack {
     let album = parent.unwrap_or(&track["album"]);
     let artist = track["performer"]["name"]
         .as_str()
@@ -184,7 +191,7 @@ fn queue_track(track: &Value, parent: Option<&Value>) -> QueueTrack {
     }
 }
 
-fn items(body: &Value, key: &str) -> Vec<Value> {
+pub(super) fn items(body: &Value, key: &str) -> Vec<Value> {
     body[key]["items"].as_array().cloned().unwrap_or_default()
 }
 

@@ -2,7 +2,7 @@
 
 use super::AppState;
 use crate::qobuz::{self, catalog::{track_result, QobuzCatalog}};
-use crate::subsonic::client::{QueueTrack, SearchResultItem, SubsonicClient};
+use crate::subsonic::client::{QueueTrack, ResultKind, SearchResultItem, SubsonicClient};
 use anyhow::{bail, Result};
 
 pub(super) enum MusicSource {
@@ -33,6 +33,24 @@ impl MusicSource {
             Self::Subsonic(client) => client.alias(),
             Self::Qobuz(_) => qobuz::ALIAS,
         }
+    }
+
+    /// Returns `Ok(false)` for kinds that cannot be starred.
+    pub(super) async fn set_starred(&self, kind: ResultKind, id: &str, starred: bool) -> Result<bool> {
+        let client = match self {
+            Self::Qobuz(catalog) => return catalog.set_favourite(kind, id, starred).await,
+            Self::Subsonic(client) => client,
+        };
+        match (kind, starred) {
+            (ResultKind::Track, true) => client.star_track(id).await?,
+            (ResultKind::Track, false) => client.unstar_track(id).await?,
+            (ResultKind::Album, true) => client.star_album(id).await?,
+            (ResultKind::Album, false) => client.unstar_album(id).await?,
+            (ResultKind::Artist, true) => client.star_artist(id).await?,
+            (ResultKind::Artist, false) => client.unstar_artist(id).await?,
+            (ResultKind::Playlist | ResultKind::Genre | ResultKind::Section, _) => return Ok(false),
+        }
+        Ok(true)
     }
 
     pub(super) async fn get_track_by_id(&self, id: &str) -> Result<QueueTrack> {
