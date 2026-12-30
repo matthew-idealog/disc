@@ -2,13 +2,13 @@
 
 use super::api;
 use crate::config::model::{QobuzConfig, QobuzQuality};
+use crate::playback::progressive::Download;
 use anyhow::{anyhow, bail, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait};
 use reqwest::blocking::Client;
 use rodio::Decoder;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::io::Cursor;
 use std::sync::{Mutex, OnceLock};
 
 /// Qobuz format ids, best first: FLAC 24/192, FLAC 24/96, FLAC 16/44.1, MP3 320.
@@ -30,13 +30,14 @@ fn delivered() -> &'static Mutex<HashMap<String, String>> {
     DELIVERED.get_or_init(Default::default)
 }
 
-/// Blocking; runs on the playback or prefetch thread. The signed URL is short-lived,
+/// Returns once enough has arrived to start playing, so quality can only step down
+/// before playback begins. Blocking; runs on the playback or prefetch thread. The signed URL is short-lived,
 /// so it is requested here, immediately before the download.
-pub fn fetch(http: &Client, stream: &QobuzStream) -> Result<Vec<u8>> {
+pub fn open(http: &Client, stream: &QobuzStream) -> Result<Download> {
     let mut last_error = None;
     for format_id in ladder(stream.config.quality, output_sample_rate()) {
         match fetch_format(http, stream, format_id) {
-            Ok(bytes) => return Ok(bytes),
+            Ok(download) => return Ok(download),
             // Retrying at a lower quality cannot fix credentials or a missing subscription.
             Err(Failure::Fatal(error)) => return Err(error),
             Err(Failure::TryLower(error)) => last_error = Some(error),
@@ -50,7 +51,7 @@ enum Failure {
     TryLower(anyhow::Error),
 }
 
-fn fetch_format(http: &Client, stream: &QobuzStream, format_id: u8) -> std::result::Result<Vec<u8>, Failure> {
+fn fetch_format(http: &Client, stream: &QobuzStream, format_id: u8) -> std::result::Result<Download, Failure> {
     let response = http
         .get(format!("{}/track/getFileUrl", api::BASE_URL))
         .header(reqwest::header::USER_AGENT, api::USER_AGENT)
@@ -73,26 +74,26 @@ fn fetch_format(http: &Client, stream: &QobuzStream, format_id: u8) -> std::resu
         .map_err(Failure::TryLower)?;
     let url = playable_url(&info).map_err(Failure::Fatal)?;
 
-    let bytes = download(http, url).map_err(Failure::TryLower)?;
-    Decoder::new(Cursor::new(bytes.clone()))
-        .context("Could not decode the Qobuz stream")
-        .map_err(Failure::TryLower)?;
+    let download = start(http, url).map_err(Failure::TryLower)?;
+    if let Err(error) = Decoder::new(download.reader()) {
+        download.cancel();
+        return Err(Failure::TryLower(anyhow!("Could not decode the Qobuz stream: {}", error)));
+    }
     if let Ok(mut map) = delivered().lock() {
         map.insert(stream.track_id.clone(), describe(&info));
     }
-    Ok(bytes)
+    Ok(download)
 }
 
-fn download(http: &Client, url: &str) -> Result<Vec<u8>> {
+fn start(http: &Client, url: &str) -> Result<Download> {
     // `without_url`: the signed stream URL must not end up in on-screen errors.
-    let bytes = http
+    let response = http
         .get(url)
         .send()
         .and_then(|response| response.error_for_status())
-        .and_then(|response| response.bytes())
         .map_err(|error| error.without_url())
         .context("Could not download the Qobuz stream")?;
-    Ok(bytes.to_vec())
+    Download::from_response(response).map_err(|cause| anyhow!("Could not download the Qobuz stream: {}", cause))
 }
 
 fn playable_url(info: &Value) -> Result<&str> {

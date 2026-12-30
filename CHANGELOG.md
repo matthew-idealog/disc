@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Experimental: Qobuz search and streaming through the unofficial REST API. `disc qobuz-login` stores credentials; `qb s|al|ar|tr` searches; Qobuz tracks mix with Subsonic tracks in queues, saved queues and `restore-session`.
+- Experimental: playback starts once the first 256 KB of a track has arrived, instead of after the whole file. Seeking is unavailable until the download finishes, and an interrupted download is now reported as an error.
 - Added `scan` and `scan status` (also `<alias> scan` / `<alias> scan status`) to ask a Subsonic server to rescan its library after new files are added, and to check scan progress. Uses the Subsonic `startScan` / `getScanStatus` API (1.15+); most servers require an admin user.
 
 ## 0.1.0-rc.21
