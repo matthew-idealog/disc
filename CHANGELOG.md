@@ -1,5 +1,9 @@
 # DISC changelog
 
+## Unreleased
+
+- Added `scan` and `scan status` (also `<alias> scan` / `<alias> scan status`) to ask a Subsonic server to rescan its library after new files are added, and to check scan progress. Uses the Subsonic `startScan` / `getScanStatus` API (1.15+); most servers require an admin user.
+
 ## 0.1.0-rc.21
 
 - Routed runtime stderr output produced by audio backends, including rodio/cpal output-stream device-loss warnings, into the bottom Messages panel instead of allowing it to corrupt the command input area.

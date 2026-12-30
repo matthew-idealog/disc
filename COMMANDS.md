@@ -92,6 +92,8 @@ These are run from the shell before opening the TUI.
 | `remove-server <alias-or-name>` | Remove a configured server. |
 | `ping [alias-or-name]` | Ping the primary server or a named server. |
 | `ping all`, `doctor ping`, `doc ping`, `diag ping`, `doctor servers` | Ping every configured server. |
+| `scan`, `<alias> scan` | Ask the primary or named server to rescan its music library, e.g. after adding new files. Returns immediately while the server scans. Most servers require an admin user. |
+| `scan status`, `<alias> scan status` | Show whether the server is currently scanning and how many items it has counted. |
 
 ## Browse/search commands
 

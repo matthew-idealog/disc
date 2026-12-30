@@ -7,6 +7,24 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::time::Duration;
 
+#[derive(Clone, Debug)]
+pub struct ScanStatus {
+    pub scanning: bool,
+    pub count: Option<u64>,
+}
+
+impl ScanStatus {
+    fn from_payload(payload: &Value) -> Self {
+        let status = payload.get("scanStatus").cloned().unwrap_or(Value::Null);
+        let scanning = match status.get("scanning") {
+            Some(Value::Bool(flag)) => *flag,
+            Some(Value::String(text)) => text.eq_ignore_ascii_case("true"),
+            _ => false,
+        };
+        Self { scanning, count: optional_u64_field(&status, "count") }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QueueTrack {
     pub id: String,
@@ -248,6 +266,17 @@ impl SubsonicClient {
     pub async fn ping(&self) -> Result<String> {
         let _ = self.request_json("/rest/ping.view", &[]).await?;
         Ok(format!("{} [{}] responded", self.server.name, self.server.alias))
+    }
+
+    /// Ask the server to start a library scan (Subsonic API 1.15+). Returns immediately.
+    pub async fn start_scan(&self) -> Result<ScanStatus> {
+        let payload = self.request_json("/rest/startScan.view", &[]).await?;
+        Ok(ScanStatus::from_payload(&payload))
+    }
+
+    pub async fn scan_status(&self) -> Result<ScanStatus> {
+        let payload = self.request_json("/rest/getScanStatus.view", &[]).await?;
+        Ok(ScanStatus::from_payload(&payload))
     }
 
 
@@ -947,4 +976,25 @@ fn fallback_string(value: &Value, key: &str, fallback: &str) -> String {
 fn looks_like_xml_error(bytes: &[u8]) -> bool {
     let trimmed = bytes.iter().copied().skip_while(|b| (*b).is_ascii_whitespace()).take(64).collect::<Vec<_>>();
     trimmed.starts_with(b"<") && String::from_utf8_lossy(&trimmed).to_ascii_lowercase().contains("subsonic")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ScanStatus;
+    use serde_json::json;
+
+    #[test]
+    fn scan_status_parses_bool_and_string_forms() {
+        let s = ScanStatus::from_payload(&json!({"scanStatus": {"scanning": true, "count": 42}}));
+        assert!(s.scanning);
+        assert_eq!(s.count, Some(42));
+
+        let s = ScanStatus::from_payload(&json!({"scanStatus": {"scanning": "false", "count": "7"}}));
+        assert!(!s.scanning);
+        assert_eq!(s.count, Some(7));
+
+        let s = ScanStatus::from_payload(&json!({}));
+        assert!(!s.scanning);
+        assert_eq!(s.count, None);
+    }
 }

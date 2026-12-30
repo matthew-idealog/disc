@@ -1,3 +1,5 @@
+mod scan_command;
+
 use crate::config::model::{is_reserved_server_alias, reserved_server_aliases_label, AppConfig, ServerConfig};
 use crate::config::store::ConfigStore;
 use crate::media_controls::{MediaIntegration, MediaKeyCommand, MediaPlaybackStatus, NowPlaying};
@@ -982,7 +984,7 @@ fn help_topic_number_from_query(query: &str) -> Option<usize> {
     }
     match key.as_str() {
         "search" | "results" | "result" | "browse" | "navigation" | "nav" | "random" | "recent" | "wildcard" | "wildcards" | "find" | "filter" | "sort" | "kill" | "cancel" | "info" | "details" | "star" | "stars" | "starred" | "favourites" | "favorites" | "favs" => Some(1),
-        "server" | "servers" | "server configuration" | "config server" | "setup" | "primary" | "ping" | "add-server" | "edit-server" | "remove-server" => Some(2),
+        "server" | "servers" | "server configuration" | "config server" | "setup" | "primary" | "ping" | "scan" | "add-server" | "edit-server" | "remove-server" => Some(2),
         "routing" | "command routing" | "route" | "aliases" | "alias" | "prefix" | "prefixes" => Some(3),
         "playback" | "controls" | "playback controls" | "audio" | "audio status" | "audio devices" | "audio reset" | "gapless" | "gap" | "shuffle" | "shuffle-order" | "repeat" | "volume" | "seek" | "skip" | "mute" => Some(4),
         "playlist" | "playlists" | "queue" | "queues" | "saved" | "saved queues" | "session" | "history" | "played" | "recent tracks" => Some(5),
@@ -3904,6 +3906,10 @@ async fn handle_command(app: &mut AppState, command: &str) -> Result<()> {
         return Ok(());
     }
 
+    if scan_command::handle_scan_command(app, None, command).await? {
+        return Ok(());
+    }
+
     if handle_server_playlist_command(app, None, command).await? {
         return Ok(());
     }
@@ -3911,6 +3917,9 @@ async fn handle_command(app: &mut AppState, command: &str) -> Result<()> {
     if let Some((explicit_server, remainder)) = split_server_prefix(app, command) {
         let explicit_server = explicit_server.to_string();
         let remainder = remainder.to_string();
+        if scan_command::handle_scan_command(app, Some(explicit_server.as_str()), remainder.as_str()).await? {
+            return Ok(());
+        }
         if handle_server_playlist_command(app, Some(explicit_server.as_str()), remainder.as_str()).await? {
             return Ok(());
         }
@@ -5262,9 +5271,10 @@ fn show_help(app: &mut AppState, topic: Option<&str>) {
             app.push_message("  View switching: view home, view results, view queue, view saved, view history, view messages. messages/log opens the message log in the main panel.".to_string());
             app.push_message("  The terminal cursor is placed in the input field where terminal support allows it.".to_string());
         }
-        "server" | "servers" | "config" | "primary" | "use" | "ping" | "add-server" | "edit-server" | "remove-server" => {
+        "server" | "servers" | "config" | "primary" | "use" | "ping" | "scan" | "add-server" | "edit-server" | "remove-server" => {
             app.push_message("Server/config commands:".to_string());
             app.push_message("  servers, primary, use <alias|name>, ping [alias|name], ping all / doctor ping.".to_string());
+            app.push_message("  scan starts a library rescan on the server (admin user required on most servers); scan status shows progress. Prefix with an alias for another server, e.g. sub scan.".to_string());
             app.push_message("  add-server, edit-server <alias|name>, remove-server <alias|name>.".to_string());
             app.push_message("  A server alias is a short nickname for the server, used to make server-specific commands more convenient, e.g. sub rec.".to_string());
             app.push_message("  Bare browse commands target the primary server. Prefix with an alias for a secondary server. Aliases h, k, kill, s, al, ar, art, tr, pl, gap, and other command shortcuts are reserved so they are not treated as server prefixes.".to_string());
