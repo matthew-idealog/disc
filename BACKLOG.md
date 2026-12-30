@@ -49,7 +49,9 @@ the sink once a prime threshold (~256 KB, or header plus a couple of seconds of 
 The fiddly part is seek semantics past the downloaded watermark. Put the download concern in its
 own module rather than adding more inline code to `engine.rs`.
 
-**Status:** open, low priority. Logged 2026-10-05.
+**Status:** being tried on `experimental/progressive-playback` (2026-12-30), in
+`src/playback/progressive.rs`. Open until merged. Gapless preload and audio reset still download
+the whole file first, and seeking waits for the download to finish.
 
 ---
 

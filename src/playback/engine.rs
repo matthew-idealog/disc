@@ -1,10 +1,14 @@
+use super::progressive::Download;
 use anyhow::{anyhow, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait};
 use reqwest::blocking::Client;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
-use std::io::Cursor;
+use std::io::{Cursor, Read, Seek};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// Buffered before playback starts, to ride out early jitter.
+const PRIME_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct PlaybackTrack {
@@ -68,6 +72,8 @@ struct EngineState {
     gapless_started: Option<PlaybackTrack>,
     finished_reported: bool,
     error_reported: bool,
+    /// Set while the current track is being played from a download in progress.
+    download: Option<Download>,
 }
 
 impl EngineState {
@@ -87,6 +93,7 @@ impl EngineState {
             gapless_started: None,
             finished_reported: false,
             error_reported: false,
+            download: None,
         }
     }
 }
@@ -324,11 +331,19 @@ impl PlaybackWorker {
         }
     }
 
+    /// Stops and discards the sink, first releasing any download it may be blocked on.
+    fn drop_sink(&mut self) {
+        if let Some(download) = self.state.lock().expect("playback state lock").download.take() {
+            download.cancel();
+        }
+        if let Some(sink) = self.sink.take() {
+            sink.stop();
+        }
+    }
+
     fn play_track(&mut self, track: PlaybackTrack) {
         self.poll_prefetch_results();
-        if let Some(old_sink) = self.sink.take() {
-            old_sink.stop();
-        }
+        self.drop_sink();
         let preloaded_bytes = self.take_prepared_bytes_for(&track);
         self.queued_gapless = None;
         {
@@ -353,14 +368,20 @@ impl PlaybackWorker {
     }
 
     fn load_and_start(&mut self, track: PlaybackTrack, preloaded_bytes: Option<Vec<u8>>) -> Result<()> {
-        let bytes = match preloaded_bytes {
-            Some(bytes) => bytes,
-            None => download_track_bytes(&self.http, &track)?,
+        let (source, download): (Box<dyn AudioBytes>, _) = match preloaded_bytes {
+            Some(bytes) => (Box::new(Cursor::new(bytes)), None),
+            None => {
+                let download = start_download(&self.http, &track)?;
+                (Box::new(download.reader()), Some(download))
+            }
         };
-
-        let cursor = Cursor::new(bytes);
-        let decoder = Decoder::new(cursor)
-            .with_context(|| format!("Could not decode audio for {}", track.label()))?;
+        let decoder = Decoder::new(source).map_err(|error| {
+            // A failed download is the more useful explanation than a decode error.
+            match download.as_ref().and_then(Download::error) {
+                Some(cause) => anyhow!("Could not stream {}: {}", track.label(), cause),
+                None => anyhow!("Could not decode audio for {}: {}", track.label(), error),
+            }
+        })?;
         let total_duration = decoder.total_duration();
 
         let sink = match Sink::try_new(&self.handle) {
@@ -386,11 +407,15 @@ impl PlaybackWorker {
             s.volume
         };
         sink.set_volume((volume as f32) / 100.0);
+        if let Some(download) = &download {
+            download.reset_stalled();
+        }
         sink.append(decoder);
         sink.play();
 
         self.sink = Some(sink);
         let mut s = self.state.lock().expect("playback state lock");
+        s.download = download;
         s.state = PlaybackState::Playing;
         s.started_at = Some(Instant::now());
         s.paused_accumulated = Duration::ZERO;
@@ -508,9 +533,7 @@ impl PlaybackWorker {
             .with_context(|| format!("Could not decode audio for {}", track.label()))?;
         let total_duration = decoder.total_duration();
 
-        if let Some(old_sink) = self.sink.take() {
-            old_sink.stop();
-        }
+        self.drop_sink();
 
         let sink = Sink::try_new(&self.handle).with_context(|| {
             format!(
@@ -585,9 +608,7 @@ impl PlaybackWorker {
             )
         };
 
-        if let Some(old_sink) = self.sink.take() {
-            old_sink.stop();
-        }
+        self.drop_sink();
 
         if let Err(error) = self.reopen_default_output_stream() {
             let message = format!(
@@ -697,6 +718,9 @@ impl PlaybackWorker {
             }
             s.state = PlaybackState::Paused;
             s.pause_started_at = Some(Instant::now());
+            if let Some(download) = &s.download {
+                download.set_paused(true);
+            }
         }
     }
 
@@ -710,6 +734,9 @@ impl PlaybackWorker {
                 s.paused_accumulated += paused_at.elapsed();
             }
             s.state = PlaybackState::Playing;
+            if let Some(download) = &s.download {
+                download.set_paused(false);
+            }
         }
     }
 
@@ -718,9 +745,7 @@ impl PlaybackWorker {
         self.queued_gapless = None;
         self.requested_prefetch = None;
         let _ = self.prefetch_tx.send(PrefetchCommand::Clear);
-        if let Some(sink) = self.sink.take() {
-            sink.stop();
-        }
+        self.drop_sink();
         let mut s = self.state.lock().expect("playback state lock");
         s.state = PlaybackState::Stopped;
         s.current = None;
@@ -750,6 +775,19 @@ impl PlaybackWorker {
             return;
         };
 
+        // Seeking waits on the audio thread, which may itself be waiting for the network.
+        let downloading = self
+            .state
+            .lock()
+            .expect("playback state lock")
+            .download
+            .as_ref()
+            .is_some_and(|download| !download.is_complete());
+        if downloading {
+            self.mark_transient_error("Seek is available once the track has finished downloading.".to_string());
+            return;
+        }
+
         if let Err(error) = sink.try_seek(position) {
             self.mark_transient_error(format!("Could not seek: {}", error));
             return;
@@ -759,6 +797,9 @@ impl PlaybackWorker {
         let now = Instant::now();
         s.started_at = Some(now.checked_sub(position).unwrap_or(now));
         s.paused_accumulated = Duration::ZERO;
+        if let Some(download) = &s.download {
+            download.reset_stalled();
+        }
         if s.state == PlaybackState::Paused {
             s.pause_started_at = Some(now);
         } else {
@@ -796,9 +837,7 @@ impl PlaybackWorker {
         self.prepared_next = None;
         self.queued_gapless = None;
         self.requested_prefetch = None;
-        if let Some(sink) = self.sink.take() {
-            sink.stop();
-        }
+        self.drop_sink();
         let mut s = self.state.lock().expect("playback state lock");
         s.state = PlaybackState::Error;
         s.error = Some(message);
@@ -815,6 +854,22 @@ impl PlaybackWorker {
     fn check_finished(&mut self) {
         self.poll_prefetch_results();
         if self.sink.is_none() {
+            return;
+        }
+
+        // A broken download ends the decoder early; it must not pass as a finished track.
+        let failure = {
+            let s = self.state.lock().expect("playback state lock");
+            let finished = self.sink.as_ref().is_some_and(|sink| sink.empty());
+            match (&s.download, &s.current) {
+                (Some(download), Some(track)) if finished => download
+                    .error()
+                    .map(|cause| format!("Stream interrupted for {}: {}", track.label(), cause)),
+                _ => None,
+            }
+        };
+        if let Some(message) = failure {
+            self.mark_error(message);
             return;
         }
 
@@ -860,6 +915,8 @@ impl PlaybackWorker {
                 let mut s = self.state.lock().expect("playback state lock");
                 let now = Instant::now();
                 s.current = Some(queued.track.clone());
+                // The handed-off track was preloaded in full.
+                s.download = None;
                 s.started_at = Some(now.checked_sub(overrun).unwrap_or(now));
                 s.paused_accumulated = Duration::ZERO;
                 s.pause_started_at = None;
@@ -1018,13 +1075,33 @@ fn validate_preloaded_audio(bytes: &[u8]) -> std::result::Result<Option<Duration
         .map_err(|error| error.to_string())
 }
 
-fn download_track_bytes(http: &Client, track: &PlaybackTrack) -> Result<Vec<u8>> {
-    let bytes = http
-        .get(&track.stream_url)
+trait AudioBytes: Read + Seek + Send + Sync {}
+impl<T: Read + Seek + Send + Sync> AudioBytes for T {}
+
+fn open_stream(http: &Client, track: &PlaybackTrack) -> Result<reqwest::blocking::Response> {
+    // `without_url`: stream URLs carry auth parameters that must not reach the screen.
+    http.get(&track.stream_url)
         .send()
+        .map_err(|error| error.without_url())
         .with_context(|| format!("Could not reach stream for {}", track.label()))?
         .error_for_status()
-        .with_context(|| format!("Stream request failed for {}", track.label()))?
+        .map_err(|error| error.without_url())
+        .with_context(|| format!("Stream request failed for {}", track.label()))
+}
+
+/// Starts downloading a track and returns once there is enough to begin playing.
+fn start_download(http: &Client, track: &PlaybackTrack) -> Result<Download> {
+    let response = open_stream(http, track)?;
+    let expected_len = response.content_length();
+    let download = Download::spawn(response, expected_len).context("Could not start download thread")?;
+    download
+        .wait_for(PRIME_BYTES)
+        .map_err(|cause| anyhow!("Could not read audio stream for {}: {}", track.label(), cause))?;
+    Ok(download)
+}
+
+fn download_track_bytes(http: &Client, track: &PlaybackTrack) -> Result<Vec<u8>> {
+    let bytes = open_stream(http, track)?
         .bytes()
         .with_context(|| format!("Could not read audio stream for {}", track.label()))?;
     Ok(bytes.to_vec())
@@ -1059,7 +1136,13 @@ fn same_playback_track(left: &PlaybackTrack, right: &PlaybackTrack) -> bool {
     left.id == right.id && left.server_alias == right.server_alias
 }
 
+/// Clock time since the start, less time spent silent waiting for the network.
 fn compute_position_ms(s: &EngineState) -> u64 {
+    let stalled = s.download.as_ref().map(Download::stalled).unwrap_or_default();
+    wall_position_ms(s).saturating_sub(stalled.as_millis() as u64)
+}
+
+fn wall_position_ms(s: &EngineState) -> u64 {
     match s.state {
         PlaybackState::Stopped | PlaybackState::Error => 0,
         PlaybackState::Buffering => 0,
