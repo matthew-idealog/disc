@@ -105,10 +105,11 @@ Uses Qobuz's unofficial REST API with your own subscription. It can stop working
 | `disc qobuz-logout` | Shell: remove the stored Qobuz credentials. |
 | `qb s <query>`, `qb al`, `qb ar`, `qb tr` | Search Qobuz (all, albums, artists, tracks), up to 50 of each. `qobuz` works in place of `qb`. `all s <query>` and friends include Qobuz. |
 | `qb starred` (`qb favs`) | List your Qobuz favourite artists, albums and tracks. `all starred` includes them. |
+| `qb playlists` (`qb pls`), `qb pl <name>` | List your own and followed Qobuz playlists, or filter them by name. Select one to play it, `x<n>` to view its tracks. `all pls` includes them. |
 | `qb status` | Show the quality limit and what Qobuz delivered for the current track. |
 | `qb quality auto\|mp3\|cd\|96\|192` | Set the highest quality to request. `auto` follows the output device's sample rate. A tier that is unavailable or fails to decode steps down to the next. |
 
-Play, add, explore, saved queues and `restore-session` work as for Subsonic. `star` and `unstar` add and remove Qobuz favourites. Server playlists and downloads are not available for Qobuz items. Audio output is 16-bit, so 24-bit streams are reduced to 16-bit.
+Play, add, explore, saved queues and `restore-session` work as for Subsonic. `star` and `unstar` add and remove Qobuz favourites. Editing playlists and downloads are not available for Qobuz items. Audio output is 16-bit, so 24-bit streams are reduced to 16-bit.
 
 Credentials are stored unencrypted in `config.toml`, like Subsonic passwords.
 

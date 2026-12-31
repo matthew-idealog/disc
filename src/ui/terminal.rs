@@ -1,4 +1,5 @@
 mod music_source;
+mod qobuz_browse;
 mod qobuz_command;
 mod scan_command;
 
@@ -6,8 +7,9 @@ use crate::config::model::{is_reserved_server_alias, reserved_server_aliases_lab
 use crate::config::store::ConfigStore;
 use crate::media_controls::{MediaIntegration, MediaKeyCommand, MediaPlaybackStatus, NowPlaying};
 use crate::playback::engine::{PlaybackAudioStatus, PlaybackEngine, PlaybackState, PlaybackTrack, StreamSource};
-use crate::qobuz::{self, catalog::{parse_search, QobuzCatalog}, stream::QobuzStream};
+use crate::qobuz::{self, catalog::QobuzCatalog, stream::QobuzStream};
 use music_source::MusicSource;
+use qobuz_browse::{parse_browse, run_browse};
 use crate::subsonic::client::{DownloadBinary, QueueTrack, ResultKind, SearchResultItem, SubsonicClient};
 use anyhow::Result;
 use std::io::BufRead;
@@ -9793,10 +9795,9 @@ async fn run_all_search_task(config: AppConfig, command: String) -> Result<Searc
     if trimmed.is_empty() {
         anyhow::bail!("Usage: all <search command>, for example: all s deep, all al hazards, all tr love, all pl favourites");
     }
-    // Qobuz joins only the plain searches it understands.
-    let qobuz_search = parse_search(trimmed);
-    let qobuz_config = config.qobuz.clone().filter(|_| qobuz_search.is_some() || is_starred_command(trimmed));
-    if config.servers.is_empty() && qobuz_config.is_none() {
+    // Qobuz joins only the commands it understands.
+    let qobuz_browse = config.qobuz.clone().zip(parse_browse(trimmed));
+    if config.servers.is_empty() && qobuz_browse.is_none() {
         anyhow::bail!("No servers are configured. Use add-server to configure your first Subsonic server.");
     }
 
@@ -9819,16 +9820,11 @@ async fn run_all_search_task(config: AppConfig, command: String) -> Result<Searc
     }
 
     let mut source_count = servers.len();
-    if let Some(qobuz_config) = qobuz_config {
+    if let Some((qobuz_config, request)) = qobuz_browse {
         recognized = true;
         source_count += 1;
-        let catalog = QobuzCatalog::new(qobuz_config);
-        let found = match qobuz_search {
-            Some((kind, query)) => catalog.search(kind, &query).await,
-            None => catalog.favourites().await,
-        };
-        match found {
-            Ok(items) => append_unique_results(&mut combined, &mut seen, items, usize::MAX),
+        match run_browse(&QobuzCatalog::new(qobuz_config), request).await {
+            Ok((_, items)) => append_unique_results(&mut combined, &mut seen, items, usize::MAX),
             Err(error) => errors.push(format!("{}: {}", qobuz::ALIAS, error)),
         }
     }
@@ -9859,14 +9855,10 @@ async fn run_single_search_task(config: AppConfig, explicit_server: Option<Strin
     let trimmed = search_command.trim();
     if explicit_server.as_deref().is_some_and(qobuz::is_qobuz_alias) {
         let config = config.qobuz.clone().ok_or_else(|| anyhow::anyhow!("Qobuz is not set up. Quit and run 'disc qobuz-login'."))?;
-        let catalog = QobuzCatalog::new(config);
-        let (title, items) = if is_starred_command(trimmed) {
-            ("Qobuz favourites".to_string(), catalog.favourites().await?)
-        } else {
-            let (kind, query) = parse_search(trimmed)
-                .ok_or_else(|| anyhow::anyhow!("Qobuz supports: qb s|al|ar|tr <query> and qb starred. See help qobuz."))?;
-            (format!("Qobuz search: {}", query), catalog.search(kind, &query).await?)
-        };
+        let request = parse_browse(trimmed).ok_or_else(|| {
+            anyhow::anyhow!("Qobuz supports: qb s|al|ar|tr <query>, qb starred and qb playlists. See help qobuz.")
+        })?;
+        let (title, items) = run_browse(&QobuzCatalog::new(config), request).await?;
         return Ok(SearchTaskSuccess {
             server_alias: qobuz::ALIAS.to_string(),
             title,

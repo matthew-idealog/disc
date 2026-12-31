@@ -8,6 +8,7 @@ use serde_json::Value;
 use std::time::Duration;
 
 const SEARCH_LIMIT: usize = 50;
+const PAGE_SIZE: usize = 500;
 /// Upper bound on tracks per album and albums per artist.
 const BROWSE_LIMIT: usize = 500;
 
@@ -76,6 +77,24 @@ impl QobuzCatalog {
             return Err(anyhow!("Qobuz {} failed with HTTP {}", endpoint, status));
         }
         response.json().await.context("Qobuz returned invalid JSON")
+    }
+
+    /// Follows the offset paging of the list found at `body[key]`.
+    pub(super) async fn all_pages(&self, endpoint: &str, query: &[(&str, &str)], key: &str) -> Result<Vec<Value>> {
+        let limit = PAGE_SIZE.to_string();
+        let mut out = Vec::new();
+        loop {
+            let offset = out.len().to_string();
+            let mut params = query.to_vec();
+            params.extend([("limit", limit.as_str()), ("offset", offset.as_str())]);
+            let body = self.get(endpoint, &params).await?;
+            let page = items(&body, key);
+            let last = page.is_empty();
+            out.extend(page);
+            if last || out.len() as u64 >= body[key]["total"].as_u64().unwrap_or(0) {
+                return Ok(out);
+            }
+        }
     }
 
     pub async fn search(&self, kind: SearchKind, query: &str) -> Result<Vec<SearchResultItem>> {
@@ -153,7 +172,7 @@ pub(super) fn artist_result(artist: &Value) -> SearchResultItem {
     result(ResultKind::Artist, text(&artist["name"]), "artist".to_string(), id_of(artist))
 }
 
-fn result(kind: ResultKind, title: String, subtitle: String, target_id: Option<String>) -> SearchResultItem {
+pub(super) fn result(kind: ResultKind, title: String, subtitle: String, target_id: Option<String>) -> SearchResultItem {
     SearchResultItem {
         kind,
         title,
@@ -196,7 +215,7 @@ pub(super) fn items(body: &Value, key: &str) -> Vec<Value> {
 }
 
 /// Track and artist ids are numbers; album ids are strings.
-fn id_of(value: &Value) -> Option<String> {
+pub(super) fn id_of(value: &Value) -> Option<String> {
     match &value["id"] {
         Value::String(id) => Some(id.clone()),
         Value::Number(id) => Some(id.to_string()),
@@ -204,7 +223,7 @@ fn id_of(value: &Value) -> Option<String> {
     }
 }
 
-fn text(value: &Value) -> String {
+pub(super) fn text(value: &Value) -> String {
     value.as_str().unwrap_or("Unknown").to_string()
 }
 

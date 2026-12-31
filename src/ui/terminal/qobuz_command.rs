@@ -24,8 +24,9 @@ pub(super) fn handle_qobuz_command(app: &mut AppState, command: &str) -> Result<
 fn show_help(app: &mut AppState) {
     app.push_message("Qobuz (experimental). Set up from the shell: disc qobuz-login (disc qobuz-logout removes it).".to_string());
     app.push_message("  qb s <query>, qb al <query>, qb ar <query>, qb tr <query>. 'all s <query>' includes Qobuz.".to_string());
-    app.push_message("  Play, add, explore, queues and restore-session work as for Subsonic. Playlists and downloads do not.".to_string());
+    app.push_message("  Play, add, explore, queues and restore-session work as for Subsonic. Downloads do not.".to_string());
     app.push_message("  qb starred lists your Qobuz favourites; star/unstar adds and removes them.".to_string());
+    app.push_message("  qb playlists (or qb pl <name>) lists your own and followed playlists. They cannot be edited from DISC.".to_string());
     app.push_message("  qb status; qb quality auto|mp3|cd|96|192. Output is 16-bit, so 24-bit streams are reduced.".to_string());
 }
 

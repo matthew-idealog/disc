@@ -26,7 +26,7 @@ impl AppState {
     }
 }
 
-// Qobuz genre and playlist results are never produced, so those arms only report it.
+// Qobuz genre results are never produced, so those arms only report it.
 impl MusicSource {
     pub(super) fn alias(&self) -> &str {
         match self {
@@ -105,14 +105,14 @@ impl MusicSource {
     pub(super) async fn get_playlist_tracks(&self, id: &str) -> Result<Vec<SearchResultItem>> {
         match self {
             Self::Subsonic(client) => client.get_playlist_tracks(id).await,
-            Self::Qobuz(_) => bail!("Qobuz playlists are not supported yet."),
+            Self::Qobuz(catalog) => Ok(catalog.playlist_tracks(id).await?.iter().map(track_result).collect()),
         }
     }
 
     pub(super) async fn get_playlist_queue_tracks(&self, id: &str) -> Result<Vec<QueueTrack>> {
         match self {
             Self::Subsonic(client) => client.get_playlist_queue_tracks(id).await,
-            Self::Qobuz(_) => bail!("Qobuz playlists are not supported yet."),
+            Self::Qobuz(catalog) => catalog.playlist_tracks(id).await,
         }
     }
 }

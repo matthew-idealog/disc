@@ -7,6 +7,7 @@ pub mod stream;
 mod api;
 mod discovery;
 mod favourites;
+mod playlists;
 
 /// `server_alias` carried by every Qobuz result and queue item.
 pub const ALIAS: &str = "qobuz";

@@ -1,29 +1,17 @@
 //! The user's Qobuz favourites: listing, adding and removing.
 
-use super::catalog::{album_result, artist_result, items, queue_track, track_result, QobuzCatalog};
+use super::catalog::{album_result, artist_result, queue_track, track_result, QobuzCatalog};
 use crate::subsonic::client::{ResultKind, SearchResultItem};
 use anyhow::Result;
 use serde_json::Value;
-
-const PAGE_SIZE: usize = 500;
 
 impl QobuzCatalog {
     /// Artists, then albums, then tracks, matching the order of Subsonic's starred view.
     pub async fn favourites(&self) -> Result<Vec<SearchResultItem>> {
         let mut out = Vec::new();
         for key in ["artists", "albums", "tracks"] {
-            let mut offset = 0;
-            loop {
-                let (limit, from) = (PAGE_SIZE.to_string(), offset.to_string());
-                let params = [("type", key), ("limit", limit.as_str()), ("offset", from.as_str())];
-                let body = self.get("favorite/getUserFavorites", &params).await?;
-                let page = items(&body, key);
-                offset += page.len();
-                out.extend(page.iter().map(|item| favourite_result(key, item)));
-                if page.is_empty() || offset as u64 >= body[key]["total"].as_u64().unwrap_or(0) {
-                    break;
-                }
-            }
+            let found = self.all_pages("favorite/getUserFavorites", &[("type", key)], key).await?;
+            out.extend(found.iter().map(|item| favourite_result(key, item)));
         }
         Ok(out)
     }
