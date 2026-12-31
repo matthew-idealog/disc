@@ -38,7 +38,7 @@ use ratatui::{
 use std::{collections::{HashMap, HashSet}, fs, io, path::{Path, PathBuf}, sync::{mpsc, Arc}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use unicode_width::UnicodeWidthStr;
 
-const BUILD_LABEL: &str = "0.1.0-rc.21";
+const BUILD_LABEL: &str = env!("CARGO_PKG_VERSION");
 const LAST_SESSION_NAME: &str = "last-session";
 const DEFAULT_RECENT_ALBUM_COUNT: usize = 60;
 const DEFAULT_RANDOM_ALBUM_COUNT: usize = 60;

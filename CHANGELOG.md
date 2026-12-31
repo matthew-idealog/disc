@@ -1,6 +1,6 @@
 # DISC changelog
 
-## Unreleased
+## 0.1.0-rc.22
 
 - Experimental: Qobuz search and streaming through the unofficial REST API. `disc qobuz-login` stores credentials; `qb s|al|ar|tr` searches; Qobuz tracks mix with Subsonic tracks in queues, saved queues and `restore-session`.
 - Experimental: Qobuz favourites. `qb starred` lists them, `all starred` includes them, and `star` / `unstar` add and remove them.

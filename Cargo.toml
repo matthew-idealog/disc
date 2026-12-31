@@ -1,6 +1,6 @@
 [package]
 name = "disc"
-version = "0.1.0-rc.21"
+version = "0.1.0-rc.22"
 edition = "2021"
 
 [dependencies]

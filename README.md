@@ -1,4 +1,4 @@
-# DISC 0.1.0-rc.21
+# DISC 0.1.0-rc.22
 
 **DISC Is a Subsonic Client**: a cross-platform terminal app for Subsonic-compatible music servers.
 
@@ -65,6 +65,7 @@ For continuity with earlier test builds, if a legacy `subsonic_tui` config direc
 ## Main features in this RC
 
 - Multiple Subsonic servers with one primary/home server.
+- Experimental Qobuz support (your own subscription): search, favourites, playlists and mixed queues. It uses an unofficial API; see [COMMANDS.md](COMMANDS.md#qobuz-experimental).
 - Bare commands target the primary server; prefixed commands target a named server alias. A server alias is a short nickname for a server that makes server-specific commands quicker to type, such as `sub rec` or `hel rnd 50`. `all <search-command>` searches across all configured servers and merges the results.
 - DISC-branded Ratatui interface with top playback/status panel, paged main panel, optional bottom message panel, and numbered help topics.
 - Search and browsing for recent albums, random albums/tracks, artists, albums, tracks, genres, playlists, general search, and all-server merged search.
