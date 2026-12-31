@@ -1,4 +1,4 @@
-# DISC 0.1.0-rc.22
+# DISC 0.1.0-rc.23
 
 **DISC Is a Subsonic Client**: a cross-platform terminal app for Subsonic-compatible music servers.
 

@@ -1,6 +1,6 @@
 # DISC changelog
 
-## Unreleased
+## 0.1.0-rc.23
 
 - Fixed: seeking (`sk`, `skip`, `ff`, `rew`) did nothing on FLAC tracks, although DISC reported that it had. Restoring the position after `audio reset` was affected too.
 

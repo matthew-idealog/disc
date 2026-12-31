@@ -2,10 +2,7 @@ DISC is a terminal client for Subsonic-compatible music servers. See [CHANGELOG.
 
 ## New in this release
 
-- **Experimental Qobuz support** with your own subscription: search, favourites, playlists (including adding and removing tracks) and mixed Qobuz and Subsonic queues. Set it up with `disc qobuz-login`. It uses Qobuz's unofficial API, so it can stop working at any time and may breach Qobuz's terms of use.
-- Tracks start playing while they are still downloading.
-- Tracks that cannot be streamed are skipped instead of stopping the queue.
-- `scan` and `scan status` for Subsonic library rescans.
+- Fixed: seeking (`sk`, `skip`, `ff`, `rew`) did nothing on FLAC tracks, although DISC reported that it had. Restoring the position after `audio reset` was affected too.
 
 ## Downloads
 
