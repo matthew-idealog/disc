@@ -8,6 +8,7 @@ mod scan_command;
 use crate::config::model::{is_reserved_server_alias, reserved_server_aliases_label, AppConfig, ServerConfig};
 use crate::config::store::ConfigStore;
 use crate::media_controls::{MediaIntegration, MediaKeyCommand, MediaPlaybackStatus, NowPlaying};
+use crate::playback::seek::STILL_DOWNLOADING;
 use crate::playback::engine::{PlaybackAudioStatus, PlaybackEngine, PlaybackState, PlaybackTrack, StreamSource};
 use crate::qobuz::{self, catalog::QobuzCatalog, stream::QobuzStream};
 use music_source::MusicSource;
@@ -6671,6 +6672,10 @@ fn handle_seek_value(app: &mut AppState, value: &str) -> Result<()> {
         app.push_message("Nothing is currently loaded to seek.".to_string());
         return Ok(());
     }
+    if snapshot.downloading {
+        app.push_message(STILL_DOWNLOADING.to_string());
+        return Ok(());
+    }
 
     let target_ms = parse_seek_target_ms(value, snapshot.position_ms, snapshot.duration_ms)?;
     engine.seek(Duration::from_millis(target_ms))?;
@@ -6697,6 +6702,10 @@ fn handle_skip_value(app: &mut AppState, value: &str) -> Result<()> {
     let snapshot = engine.snapshot();
     if matches!(snapshot.state, PlaybackState::Stopped | PlaybackState::Error) || snapshot.current.is_none() {
         app.push_message("Nothing is currently loaded to skip.".to_string());
+        return Ok(());
+    }
+    if snapshot.downloading {
+        app.push_message(STILL_DOWNLOADING.to_string());
         return Ok(());
     }
 

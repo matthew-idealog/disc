@@ -1,5 +1,9 @@
 # DISC changelog
 
+## Unreleased
+
+- Fixed: seeking (`sk`, `skip`, `ff`, `rew`) did nothing on FLAC tracks, although DISC reported that it had. Restoring the position after `audio reset` was affected too.
+
 ## 0.1.0-rc.22
 
 - Experimental: Qobuz search and streaming through the unofficial REST API. `disc qobuz-login` stores credentials; `qb s|al|ar|tr` searches; Qobuz tracks mix with Subsonic tracks in queues, saved queues and `restore-session`.

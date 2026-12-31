@@ -1,11 +1,12 @@
 use crate::qobuz::stream::QobuzStream;
 use super::unavailable::{subsonic_says_not_found, Unavailable};
+use super::seek::{skip_to, STILL_DOWNLOADING};
 use super::progressive::Download;
 use anyhow::{anyhow, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait};
 use reqwest::blocking::Client;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
-use std::io::{Cursor, Read, Seek};
+use std::io::Cursor;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -54,6 +55,8 @@ pub struct PlaybackSnapshot {
     pub gapless_started: Option<PlaybackTrack>,
     /// Why the requested track could not be streamed at all; reported once.
     pub unavailable: Option<String>,
+    /// The current track is still arriving, so it cannot be seeked yet.
+    pub downloading: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -388,16 +391,13 @@ impl PlaybackWorker {
     }
 
     fn load_and_start(&mut self, track: PlaybackTrack, preloaded_bytes: Option<Vec<u8>>) -> Result<()> {
-        let (source, download): (Box<dyn AudioBytes>, _) = match preloaded_bytes {
-            Some(bytes) => (Box::new(Cursor::new(bytes)), None),
-            None => {
-                let download = start_download(&self.http, &track)?;
-                (Box::new(download.reader()), Some(download))
-            }
+        let download = match preloaded_bytes {
+            Some(bytes) => Download::completed(bytes),
+            None => start_download(&self.http, &track)?,
         };
-        let decoder = Decoder::new(source).map_err(|error| {
+        let decoder = Decoder::new(download.reader()).map_err(|error| {
             // A failed download is the more useful explanation than a decode error.
-            match download.as_ref().and_then(Download::error) {
+            match download.error() {
                 Some(cause) => anyhow!("Could not stream {}: {}", track.label(), cause),
                 None => anyhow!("Could not decode audio for {}: {}", track.label(), error),
             }
@@ -427,15 +427,13 @@ impl PlaybackWorker {
             s.volume
         };
         sink.set_volume((volume as f32) / 100.0);
-        if let Some(download) = &download {
-            download.reset_stalled();
-        }
+        download.reset_stalled();
         sink.append(decoder);
         sink.play();
 
         self.sink = Some(sink);
         let mut s = self.state.lock().expect("playback state lock");
-        s.download = download;
+        s.download = Some(download);
         s.state = PlaybackState::Playing;
         s.started_at = Some(Instant::now());
         s.paused_accumulated = Duration::ZERO;
@@ -548,8 +546,8 @@ impl PlaybackWorker {
         volume: u8,
         reason: &str,
     ) -> Result<()> {
-        let bytes = download_track_bytes(&self.http, &track)?;
-        let decoder = Decoder::new(Cursor::new(bytes))
+        let download = Download::completed(download_track_bytes(&self.http, &track)?);
+        let mut decoder = Decoder::new(download.reader())
             .with_context(|| format!("Could not decode audio for {}", track.label()))?;
         let total_duration = decoder.total_duration();
 
@@ -562,14 +560,8 @@ impl PlaybackWorker {
             )
         })?;
         sink.set_volume((volume as f32) / 100.0);
+        skip_to(&mut decoder, position);
         sink.append(decoder);
-        if let Err(error) = sink.try_seek(position) {
-            self.mark_transient_error(format!(
-                "Could not restore playback position after {}: {}",
-                reason,
-                error
-            ));
-        }
         if was_paused {
             sink.pause();
         } else {
@@ -580,6 +572,7 @@ impl PlaybackWorker {
         let mut s = self.state.lock().expect("playback state lock");
         let now = Instant::now();
         s.current = Some(track);
+        s.download = Some(download);
         s.started_at = Some(now.checked_sub(position).unwrap_or(now));
         s.pause_started_at = if was_paused { Some(now) } else { None };
         s.paused_accumulated = Duration::ZERO;
@@ -790,26 +783,13 @@ impl PlaybackWorker {
     }
 
     fn seek(&mut self, position: Duration) {
-        let Some(sink) = &self.sink else {
+        if self.sink.is_none() {
             self.mark_transient_error("Nothing is currently loaded to seek.".to_string());
-            return;
-        };
-
-        // Seeking waits on the audio thread, which may itself be waiting for the network.
-        let downloading = self
-            .state
-            .lock()
-            .expect("playback state lock")
-            .download
-            .as_ref()
-            .is_some_and(|download| !download.is_complete());
-        if downloading {
-            self.mark_transient_error("Seek is available once the track has finished downloading.".to_string());
             return;
         }
 
-        if let Err(error) = sink.try_seek(position) {
-            self.mark_transient_error(format!("Could not seek: {}", error));
+        if let Err(error) = self.reopen_at(position) {
+            self.mark_transient_error(error.to_string());
             return;
         }
 
@@ -817,9 +797,6 @@ impl PlaybackWorker {
         let now = Instant::now();
         s.started_at = Some(now.checked_sub(position).unwrap_or(now));
         s.paused_accumulated = Duration::ZERO;
-        if let Some(download) = &s.download {
-            download.reset_stalled();
-        }
         if s.state == PlaybackState::Paused {
             s.pause_started_at = Some(now);
         } else {
@@ -830,6 +807,33 @@ impl PlaybackWorker {
         s.finished_reported = false;
         s.error = None;
         s.error_reported = false;
+    }
+
+    /// Replaces the sink with one that starts at `position` in the current track.
+    fn reopen_at(&mut self, position: Duration) -> Result<()> {
+        let (download, volume, paused) = {
+            let s = self.state.lock().expect("playback state lock");
+            (s.download.clone(), s.volume, s.state == PlaybackState::Paused)
+        };
+        // Reading ahead on a partial file would block until the network caught up.
+        let download = download.filter(Download::is_complete).context(STILL_DOWNLOADING)?;
+        let mut decoder = Decoder::new(download.reader()).context("Could not seek in this track")?;
+        skip_to(&mut decoder, position);
+        let sink = Sink::try_new(&self.handle).context("Could not seek: no playback sink")?;
+        sink.set_volume((volume as f32) / 100.0);
+        if paused {
+            sink.pause();
+        }
+        sink.append(decoder);
+
+        // A next track queued on the old sink has to be armed again on the new one.
+        if let Some(queued) = self.queued_gapless.take() {
+            self.prepared_next = Some(queued);
+        }
+        if let Some(old) = self.sink.replace(sink) {
+            old.stop();
+        }
+        Ok(())
     }
 
     fn mark_transient_error(&mut self, message: String) {
@@ -936,7 +940,7 @@ impl PlaybackWorker {
                 let now = Instant::now();
                 s.current = Some(queued.track.clone());
                 // The handed-off track was preloaded in full.
-                s.download = None;
+                s.download = Some(Download::completed(queued.bytes));
                 s.started_at = Some(now.checked_sub(overrun).unwrap_or(now));
                 s.paused_accumulated = Duration::ZERO;
                 s.pause_started_at = None;
@@ -1095,9 +1099,6 @@ fn validate_preloaded_audio(bytes: &[u8]) -> std::result::Result<Option<Duration
         .map_err(|error| error.to_string())
 }
 
-trait AudioBytes: Read + Seek + Send + Sync {}
-impl<T: Read + Seek + Send + Sync> AudioBytes for T {}
-
 /// Starts downloading a track and returns once there is enough to begin playing.
 fn start_download(http: &Client, track: &PlaybackTrack) -> Result<Download> {
     let url = match &track.source {
@@ -1170,6 +1171,7 @@ fn playback_snapshot_from_state(
         error,
         just_finished,
         gapless_started,
+        downloading: s.download.as_ref().is_some_and(|download| !download.is_complete()),
         unavailable: None,
     }
 }

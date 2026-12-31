@@ -57,9 +57,12 @@ the download to finish.
 **Violates:** nothing structural; a limitation of the audio library.
 
 rodio 0.19 decodes FLAC to `i16`, discarding the low 8 bits of 24-bit streams, and resamples to
-the output device's default rate. Fixing it means upgrading rodio (or decoding with symphonia)
-in `src/playback/engine.rs`. Related to TD-2: whole-file buffering hurts more for hi-res, where
-a single track can be well over 100 MB.
+the output device's rate by linear interpolation. cpal 0.15.3 never changes the device's rate for
+output. So Qobuz `auto` quality picks the CD tier on a 48 kHz device.
+
+The sink accepts `f32` sources, so decoding FLAC ourselves should keep 24 bits without upgrading
+rodio (not yet tried). Matching the device to the track's rate needs CoreAudio calls of our own,
+or a newer cpal. Related to TD-2: a hi-res track can be well over 100 MB.
 
 **Status:** open. Logged 2026-12-30.
 

@@ -85,6 +85,13 @@ impl Download {
         Ok(Self { shared })
     }
 
+    /// Wraps a file that is already fully in memory.
+    pub fn completed(data: Vec<u8>) -> Self {
+        let shared = Shared::default();
+        *shared.lock() = Buffer { data, complete: true, ..Buffer::default() };
+        Self { shared: Arc::new(shared) }
+    }
+
     /// Downloads an HTTP body, returning once there is enough to begin playing.
     pub fn from_response(response: reqwest::blocking::Response) -> Result<Self, String> {
         let expected_len = response.content_length();
