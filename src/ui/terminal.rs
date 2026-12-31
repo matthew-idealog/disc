@@ -1,6 +1,7 @@
 mod music_source;
 mod qobuz_browse;
 mod qobuz_command;
+mod qobuz_playlist_add;
 mod scan_command;
 
 use crate::config::model::{is_reserved_server_alias, reserved_server_aliases_label, AppConfig, ServerConfig};
@@ -8759,6 +8760,10 @@ async fn handle_server_playlist_add(app: &mut AppState, explicit_server: Option<
     let (target_text, item_args) = split_playlist_add_target_and_items(args);
     if target_text.trim().is_empty() {
         app.push_message("playlist-add needs a playlist name, number, or id before item numbers.".to_string());
+        return Ok(());
+    }
+
+    if qobuz_playlist_add::handle_qobuz_playlist_add(app, explicit_server, &target_text, item_args.as_deref()).await? {
         return Ok(());
     }
 

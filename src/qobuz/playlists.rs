@@ -1,9 +1,12 @@
-//! Reading the user's Qobuz playlists: their own and the ones they follow.
+//! The user's Qobuz playlists: listing own and followed ones, and adding tracks.
 
 use super::catalog::{queue_track, result, text, id_of, QobuzCatalog};
 use crate::subsonic::client::{QueueTrack, ResultKind, SearchResultItem};
 use anyhow::Result;
 use serde_json::Value;
+
+/// Qobuz documents no per-call maximum, so additions are sent in small batches.
+const ADD_BATCH: usize = 50;
 
 impl QobuzCatalog {
     pub async fn playlists(&self) -> Result<Vec<SearchResultItem>> {
@@ -15,6 +18,15 @@ impl QobuzCatalog {
         let params = [("playlist_id", playlist_id), ("extra", "tracks")];
         let tracks = self.all_pages("playlist/get", &params, "tracks").await?;
         Ok(tracks.iter().map(|track| queue_track(track, None)).collect())
+    }
+
+    pub async fn add_to_playlist(&self, playlist_id: &str, track_ids: &[String]) -> Result<()> {
+        for batch in track_ids.chunks(ADD_BATCH) {
+            let ids = batch.join(",");
+            let form = [("playlist_id", playlist_id), ("track_ids", ids.as_str())];
+            self.post("playlist/addTracks", &form).await?;
+        }
+        Ok(())
     }
 }
 
