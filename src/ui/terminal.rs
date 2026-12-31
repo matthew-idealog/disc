@@ -1,7 +1,7 @@
 mod music_source;
 mod qobuz_browse;
 mod qobuz_command;
-mod qobuz_playlist_add;
+mod qobuz_playlist_edit;
 mod queue_advance;
 mod scan_command;
 
@@ -2057,6 +2057,7 @@ struct AppState {
     media_controls: Option<MediaIntegration>,
     media_controls_error: Option<String>,
     pending_search: Option<PendingSearch>,
+    pending_playlist_removal: Option<qobuz_playlist_edit::PendingRemoval>,
     pending_queue_playback: Option<PendingQueuePlayback>,
     runtime_stderr_capture: Option<RuntimeStderrCapture>,
     quit_requested: bool,
@@ -2145,6 +2146,7 @@ impl AppState {
             media_controls,
             media_controls_error,
             pending_search: None,
+            pending_playlist_removal: None,
             pending_queue_playback: None,
             runtime_stderr_capture: None,
             quit_requested: false,
@@ -3152,6 +3154,12 @@ async fn handle_command(app: &mut AppState, command: &str) -> Result<()> {
     let command = command.trim();
     if command.is_empty() {
         return Ok(());
+    }
+
+    if let Some(pending) = app.pending_playlist_removal.take() {
+        if qobuz_playlist_edit::answer_playlist_removal(app, pending, command).await? {
+            return Ok(());
+        }
     }
 
     if command.eq_ignore_ascii_case("kill") || command.eq_ignore_ascii_case("k") || command.eq_ignore_ascii_case("cancel") {
@@ -8671,6 +8679,11 @@ async fn handle_server_playlist_command(app: &mut AppState, explicit_server: Opt
         return Ok(true);
     }
 
+    if let Some(rest) = strip_any_command_prefix(trimmed, &["playlist-remove", "pl-remove", "pl remove"]) {
+        qobuz_playlist_edit::request_playlist_removal(app, explicit_server, rest).await?;
+        return Ok(true);
+    }
+
     if let Some(rest) = strip_any_command_prefix(trimmed, &["playlist-delete", "pl-delete", "pl delete", "pd"]) {
         handle_server_playlist_delete(app, explicit_server, rest).await?;
         return Ok(true);
@@ -8743,7 +8756,7 @@ async fn handle_server_playlist_add(app: &mut AppState, explicit_server: Option<
         return Ok(());
     }
 
-    if qobuz_playlist_add::handle_qobuz_playlist_add(app, explicit_server, &target_text, item_args.as_deref()).await? {
+    if qobuz_playlist_edit::handle_qobuz_playlist_add(app, explicit_server, &target_text, item_args.as_deref()).await? {
         return Ok(());
     }
 
@@ -10080,7 +10093,7 @@ async fn collect_search_items_for_client_task(client: &SubsonicClient, trimmed: 
         .or_else(|| trimmed.strip_prefix("pl "))
     {
         let query = rest.trim();
-        if matches!(query.split_whitespace().next().unwrap_or("").to_ascii_lowercase().as_str(), "save" | "update" | "add" | "add-to" | "delete" | "rename") {
+        if matches!(query.split_whitespace().next().unwrap_or("").to_ascii_lowercase().as_str(), "save" | "update" | "add" | "add-to" | "remove" | "delete" | "rename") {
             return Ok(None);
         }
         let items = filter_cached_items(client.search_playlists("", 5000).await?, query, 500);

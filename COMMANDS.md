@@ -107,6 +107,7 @@ Uses Qobuz's unofficial REST API with your own subscription. It can stop working
 | `qb starred` (`qb favs`) | List your Qobuz favourite artists, albums and tracks. `all starred` includes them. |
 | `qb playlists` (`qb pls`), `qb pl <name>` | List your own and followed Qobuz playlists, or filter them by name. Select one to play it, `x<n>` to view its tracks. `all pls` includes them. |
 | `qb pa <name\|number> [items]` (`qb pl add`) | Add the queue, or the given items, to a Qobuz playlist you own. Non-Qobuz tracks are skipped and reported. |
+| `qb pl remove <name\|number> <track numbers>` | Remove tracks, by the numbers shown when viewing the playlist, from a playlist you own. Lists them first and waits for `yes`. |
 | `qb status` | Show the quality limit and what Qobuz delivered for the current track. |
 | `qb quality auto\|mp3\|cd\|96\|192` | Set the highest quality to request. `auto` follows the output device's sample rate. A tier that is unavailable or fails to decode steps down to the next. |
 

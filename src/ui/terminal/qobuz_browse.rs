@@ -23,7 +23,7 @@ pub(super) fn parse_browse(command: &str) -> Option<QobuzBrowse> {
     if ["playlists", "playlist", "pls", "pl"].iter().any(|word| verb.eq_ignore_ascii_case(word)) {
         // These words after `pl` edit playlists, which is not supported for Qobuz.
         let first = rest.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-        let edits = matches!(first.as_str(), "save" | "update" | "add" | "add-to" | "delete" | "rename");
+        let edits = matches!(first.as_str(), "save" | "update" | "add" | "add-to" | "remove" | "delete" | "rename");
         return (!edits).then(|| QobuzBrowse::Playlists(rest.to_string()));
     }
     parse_search(command).map(|(kind, query)| QobuzBrowse::Search(kind, query))
