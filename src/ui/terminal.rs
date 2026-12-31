@@ -2,6 +2,7 @@ mod music_source;
 mod qobuz_browse;
 mod qobuz_command;
 mod qobuz_playlist_add;
+mod queue_advance;
 mod scan_command;
 
 use crate::config::model::{is_reserved_server_alias, reserved_server_aliases_label, AppConfig, ServerConfig};
@@ -10,6 +11,7 @@ use crate::media_controls::{MediaIntegration, MediaKeyCommand, MediaPlaybackStat
 use crate::playback::engine::{PlaybackAudioStatus, PlaybackEngine, PlaybackState, PlaybackTrack, StreamSource};
 use crate::qobuz::{self, catalog::QobuzCatalog, stream::QobuzStream};
 use music_source::MusicSource;
+use queue_advance::{advance_after_finish, skip_unavailable};
 use qobuz_browse::{parse_browse, run_browse};
 use crate::subsonic::client::{DownloadBinary, QueueTrack, ResultKind, SearchResultItem, SubsonicClient};
 use anyhow::Result;
@@ -2030,6 +2032,8 @@ struct AppState {
     recent_page_start: usize,
     recent_page_size: usize,
     queue: Vec<QueueTrack>,
+    /// Unavailable tracks skipped since something last played.
+    unavailable_skips: usize,
     queue_playlist_name: Option<String>,
     current_queue_index: Option<usize>,
     queue_page_start: usize,
@@ -2117,6 +2121,7 @@ impl AppState {
             recent_page_start: 0,
             recent_page_size: 30,
             queue: Vec::new(),
+            unavailable_skips: 0,
             queue_playlist_name: None,
             current_queue_index: None,
             queue_page_start: 0,
@@ -6135,6 +6140,15 @@ fn handle_playback_events(app: &mut AppState) -> Result<()> {
 
     engine.tick();
     let snapshot = engine.snapshot();
+    if snapshot.state == PlaybackState::Playing {
+        app.unavailable_skips = 0;
+    }
+    if let Some(reason) = snapshot.unavailable {
+        // Ignore a report for a track the user has already moved away from.
+        if playback_snapshot_matches_queue_selection(app, snapshot.current.as_ref()) {
+            return skip_unavailable(app, &engine, &reason);
+        }
+    }
     if let Some(error) = snapshot.error {
         if snapshot.state == PlaybackState::Error {
             app.push_message(format!("Playback error: {}", error));
@@ -6196,41 +6210,7 @@ fn handle_playback_events(app: &mut AppState) -> Result<()> {
         if let Some(track) = finished_current {
             app.push_message(format!("Finished: {}", app.playback_track_label(&track)));
         }
-        match app.repeat_mode {
-            RepeatMode::One => {
-                let replay_index = app.current_queue_index.unwrap_or(0);
-                if replay_index < app.queue.len() {
-                    app.push_message("Repeat one: restarting current track.".to_string());
-                    play_queue_index(app, replay_index)?;
-                } else {
-                    engine.stop();
-                    app.paused_selection_pending = false;
-                    app.push_message("End of queue.".to_string());
-                }
-            }
-            RepeatMode::All => {
-                if let Some(next_index) = next_queue_index_for_advance(app) {
-                    play_queue_index(app, next_index)?;
-                } else if !app.queue.is_empty() {
-                    let restart_index = shuffle_queue_for_repeat_all(app).unwrap_or(0);
-                    app.push_message("Repeat all: restarting queue.".to_string());
-                    play_queue_index(app, restart_index)?;
-                } else {
-                    engine.stop();
-                    app.paused_selection_pending = false;
-                    app.push_message("End of queue.".to_string());
-                }
-            }
-            RepeatMode::Off => {
-                if let Some(next_index) = next_queue_index_for_advance(app) {
-                    play_queue_index(app, next_index)?;
-                } else {
-                    engine.stop();
-                    app.paused_selection_pending = false;
-                    app.push_message("End of queue.".to_string());
-                }
-            }
-        }
+        advance_after_finish(app, &engine)?;
     }
 
     Ok(())

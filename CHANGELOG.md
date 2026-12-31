@@ -5,6 +5,7 @@
 - Experimental: Qobuz search and streaming through the unofficial REST API. `disc qobuz-login` stores credentials; `qb s|al|ar|tr` searches; Qobuz tracks mix with Subsonic tracks in queues, saved queues and `restore-session`.
 - Experimental: Qobuz favourites. `qb starred` lists them, `all starred` includes them, and `star` / `unstar` add and remove them.
 - Experimental: Qobuz playlists. `qb playlists` and `qb pl <name>` list your own and followed playlists, which play, append and explore like server playlists. `qb pa` adds tracks to a playlist you own; other edits are not supported.
+- A track that cannot be streamed (no Qobuz stream URL, or missing on a Subsonic server) is now skipped with a message, instead of stopping the queue. Login and network failures still stop playback.
 - Experimental: playback starts once the first 256 KB of a track has arrived, instead of after the whole file. Seeking is unavailable until the download finishes, and an interrupted download is now reported as an error.
 - Added `scan` and `scan status` (also `<alias> scan` / `<alias> scan status`) to ask a Subsonic server to rescan its library after new files are added, and to check scan progress. Uses the Subsonic `startScan` / `getScanStatus` API (1.15+); most servers require an admin user.
 

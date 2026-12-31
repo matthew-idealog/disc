@@ -3,6 +3,7 @@
 use super::api;
 use crate::config::model::{QobuzConfig, QobuzQuality};
 use crate::playback::progressive::Download;
+use crate::playback::unavailable::Unavailable;
 use anyhow::{anyhow, bail, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait};
 use reqwest::blocking::Client;
@@ -65,6 +66,10 @@ fn fetch_format(http: &Client, stream: &QobuzStream, format_id: u8) -> std::resu
     if status.as_u16() == 401 {
         return Err(Failure::Fatal(anyhow!("Qobuz auth token expired or invalid. Run 'disc qobuz-login' again.")));
     }
+    if status.as_u16() == 404 {
+        let gone = Unavailable("Qobuz no longer has this track".to_string());
+        return Err(Failure::TryLower(gone.into()));
+    }
     if !status.is_success() {
         return Err(Failure::TryLower(anyhow!("Qobuz stream request failed with HTTP {}", status)));
     }
@@ -72,7 +77,11 @@ fn fetch_format(http: &Client, stream: &QobuzStream, format_id: u8) -> std::resu
         .json()
         .context("Qobuz returned invalid JSON")
         .map_err(Failure::TryLower)?;
-    let url = playable_url(&info).map_err(Failure::Fatal)?;
+    // A missing URL can be specific to one format; a preview means the account cannot stream.
+    let url = playable_url(&info).map_err(|error| match error.is::<Unavailable>() {
+        true => Failure::TryLower(error),
+        false => Failure::Fatal(error),
+    })?;
 
     let download = start(http, url).map_err(Failure::TryLower)?;
     if let Err(error) = Decoder::new(download.reader()) {
@@ -100,9 +109,10 @@ fn playable_url(info: &Value) -> Result<&str> {
     if info.get("sample").and_then(Value::as_bool).unwrap_or(false) {
         bail!("Qobuz only offered a 30s preview. Check the subscription, or run 'disc qobuz-login' again.");
     }
-    info.get("url")
-        .and_then(Value::as_str)
-        .context("Qobuz returned no stream URL; the track may not be streamable in your region")
+    info.get("url").and_then(Value::as_str).ok_or_else(|| {
+        let reason = "Qobuz returned no stream URL; the track may not be streamable in your region";
+        Unavailable(reason.to_string()).into()
+    })
 }
 
 fn describe(info: &Value) -> String {
@@ -156,7 +166,8 @@ mod tests {
 
     #[test]
     fn previews_are_refused() {
-        assert!(playable_url(&json!({"url": "u", "sample": true})).is_err());
+        assert!(!playable_url(&json!({"url": "u", "sample": true})).unwrap_err().is::<Unavailable>());
+        assert!(playable_url(&json!({})).unwrap_err().is::<Unavailable>());
         assert_eq!(playable_url(&json!({"url": "u"})).unwrap(), "u");
     }
 }

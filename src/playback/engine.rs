@@ -1,4 +1,5 @@
 use crate::qobuz::stream::QobuzStream;
+use super::unavailable::{subsonic_says_not_found, Unavailable};
 use super::progressive::Download;
 use anyhow::{anyhow, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait};
@@ -51,6 +52,8 @@ pub struct PlaybackSnapshot {
     pub error: Option<String>,
     pub just_finished: bool,
     pub gapless_started: Option<PlaybackTrack>,
+    /// Why the requested track could not be streamed at all; reported once.
+    pub unavailable: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -79,6 +82,7 @@ struct EngineState {
     error_reported: bool,
     /// Set while the current track is being played from a download in progress.
     download: Option<Download>,
+    unavailable: Option<String>,
 }
 
 impl EngineState {
@@ -99,6 +103,7 @@ impl EngineState {
             finished_reported: false,
             error_reported: false,
             download: None,
+            unavailable: None,
         }
     }
 }
@@ -182,8 +187,10 @@ impl PlaybackEngine {
         let just_finished = s.just_finished;
         s.just_finished = false;
         let gapless_started = s.gapless_started.take();
+        let unavailable = s.unavailable.take();
 
-        playback_snapshot_from_state(&s, error_to_emit, just_finished, gapless_started)
+        let snapshot = playback_snapshot_from_state(&s, error_to_emit, just_finished, gapless_started);
+        PlaybackSnapshot { unavailable, ..snapshot }
     }
 
     pub fn view_snapshot(&self) -> PlaybackSnapshot {
@@ -365,10 +372,18 @@ impl PlaybackWorker {
             s.gapless_started = None;
             s.finished_reported = false;
             s.error_reported = false;
+            s.unavailable = None;
         }
 
         if let Err(error) = self.load_and_start(track, preloaded_bytes) {
-            self.mark_error(error.to_string());
+            if error.is::<Unavailable>() {
+                // Not an engine error: the queue moves on.
+                let mut s = self.state.lock().expect("playback state lock");
+                s.state = PlaybackState::Stopped;
+                s.unavailable = Some(error.to_string());
+            } else {
+                self.mark_error(error.to_string());
+            }
         }
     }
 
@@ -1089,8 +1104,13 @@ fn start_download(http: &Client, track: &PlaybackTrack) -> Result<Download> {
         StreamSource::Url(url) => url,
         StreamSource::Qobuz(stream) => {
             // Only the message reaches the screen, so keep the cause in it.
-            return crate::qobuz::stream::open(http, stream)
-                .map_err(|error| anyhow!("Could not stream {}: {:#}", track.label(), error));
+            return crate::qobuz::stream::open(http, stream).map_err(|error| {
+                let message = format!("Could not stream {}: {:#}", track.label(), error);
+                match error.is::<Unavailable>() {
+                    true => Unavailable(message).into(),
+                    false => anyhow!(message),
+                }
+            });
         }
     };
     // `without_url`: stream URLs carry auth parameters that must not reach the screen.
@@ -1098,10 +1118,27 @@ fn start_download(http: &Client, track: &PlaybackTrack) -> Result<Download> {
         .get(url)
         .send()
         .map_err(|error| error.without_url())
-        .with_context(|| format!("Could not reach stream for {}", track.label()))?
+        .with_context(|| format!("Could not reach stream for {}", track.label()))?;
+    let gone = || Unavailable(format!("Not found on the server: {}", track.label()));
+    if matches!(response.status().as_u16(), 404 | 410) {
+        return Err(gone().into());
+    }
+    let response = response
         .error_for_status()
         .map_err(|error| error.without_url())
         .with_context(|| format!("Stream request failed for {}", track.label()))?;
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if content_type.contains("xml") || content_type.contains("json") {
+        let body = response.text().unwrap_or_default();
+        if subsonic_says_not_found(&body) {
+            return Err(gone().into());
+        }
+        return Err(anyhow!("The server returned an error instead of audio for {}", track.label()));
+    }
     Download::from_response(response)
         .map_err(|cause| anyhow!("Could not read audio stream for {}: {}", track.label(), cause))
 }
@@ -1133,6 +1170,7 @@ fn playback_snapshot_from_state(
         error,
         just_finished,
         gapless_started,
+        unavailable: None,
     }
 }
 
