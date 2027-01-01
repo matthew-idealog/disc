@@ -138,6 +138,12 @@ impl Download {
         self.shared.lock().complete
     }
 
+    /// The file's length, once all of it has arrived.
+    pub fn complete_len(&self) -> Option<u64> {
+        let buffer = self.shared.lock();
+        buffer.complete.then_some(buffer.data.len() as u64)
+    }
+
     /// Time the reader has spent waiting for data while not paused.
     pub fn stalled(&self) -> Duration {
         self.shared.lock().stalled

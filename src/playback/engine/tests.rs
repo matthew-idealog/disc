@@ -52,7 +52,7 @@ impl Player {
 
     /// Sources the sink has still to finish.
     fn sources_left(&self) -> usize {
-        self.0.sink.as_ref().map_or(0, Sink::len)
+        self.0.sink.as_ref().map_or(0, rodio::Player::len)
     }
 
     /// Runs the engine until `done`, returning the seconds taken.
@@ -116,14 +116,34 @@ fn one_of_each_format() -> [(PlaybackTrack, f64); 3] {
     ]
 }
 
+fn decoder(bytes: Vec<u8>) -> rodio::Decoder<crate::playback::progressive::ProgressiveReader> {
+    decode::open(&Download::completed(bytes)).unwrap()
+}
+
 #[test]
 fn flac_decodes_every_sample() {
     for bits in [16, 24] {
-        let decoder = Decoder::new(Cursor::new(flac(1.0, bits))).unwrap();
+        let decoder = decoder(flac(1.0, bits));
         assert_near(decoder.total_duration().unwrap().as_secs_f64(), flac_seconds(1.0));
         let expected = (flac_seconds(1.0) * f64::from(flac::RATE)).round() as usize * 2;
         assert_eq!(decoder.count(), expected);
     }
+}
+
+#[test]
+fn flac_keeps_detail_beyond_16_bits() {
+    let finer_than_16_bit = |sample: f32| (sample * 32_768.0).fract() != 0.0;
+    assert!(!decoder(flac(1.0, 16)).any(finer_than_16_bit));
+    assert!(decoder(flac(1.0, 24)).any(finer_than_16_bit));
+}
+
+#[test]
+fn a_flac_seek_lands_on_the_exact_sample() {
+    let all: Vec<f32> = decoder(flac(1.0, 24)).collect();
+    let mut seeked = decoder(flac(1.0, 24));
+    seeked.try_seek(Duration::from_millis(500)).unwrap();
+    let rest: Vec<f32> = seeked.collect();
+    assert_eq!(rest, all[flac::RATE as usize..]);
 }
 
 #[test]

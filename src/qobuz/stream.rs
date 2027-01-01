@@ -2,12 +2,12 @@
 
 use super::api;
 use crate::config::model::{QobuzConfig, QobuzQuality};
+use crate::playback::decode;
 use crate::playback::progressive::Download;
 use crate::playback::unavailable::Unavailable;
 use anyhow::{anyhow, bail, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait};
 use reqwest::blocking::Client;
-use rodio::Decoder;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -84,7 +84,7 @@ fn fetch_format(http: &Client, stream: &QobuzStream, format_id: u8) -> std::resu
     })?;
 
     let download = start(http, url).map_err(Failure::TryLower)?;
-    if let Err(error) = Decoder::new(download.reader()) {
+    if let Err(error) = decode::open(&download) {
         download.cancel();
         return Err(Failure::TryLower(anyhow!("Could not decode the Qobuz stream: {}", error)));
     }
@@ -147,7 +147,7 @@ fn ladder(quality: QobuzQuality, output_rate: Option<u32>) -> Vec<u8> {
 /// The rate playback actually runs at: rodio opens the device with its default config.
 fn output_sample_rate() -> Option<u32> {
     let device = cpal::default_host().default_output_device()?;
-    Some(device.default_output_config().ok()?.sample_rate().0)
+    Some(device.default_output_config().ok()?.sample_rate())
 }
 
 #[cfg(test)]

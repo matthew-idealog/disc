@@ -17,8 +17,8 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 toml = "0.8"
 unicode-width = "0.1"
 serde_json = "1"
-rodio = "0.19"
-cpal = "0.15"
+rodio = { version = "0.23", default-features = false, features = ["playback", "flac", "mp3", "vorbis", "wav"] }
+cpal = "0.18"
 urlencoding = "2"
 gag = "1"
 os_pipe = "1"

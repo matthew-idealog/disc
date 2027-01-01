@@ -1,5 +1,10 @@
 # DISC changelog
 
+## Unreleased
+
+- 24-bit FLAC keeps its full bit depth instead of being cut to 16-bit. It is still resampled when the output device runs at a different rate.
+- Faster seeking in FLAC tracks.
+
 ## 0.1.0-rc.23
 
 - Fixed: seeking (`sk`, `skip`, `ff`, `rew`) did nothing on FLAC tracks, although DISC reported that it had. Restoring the position after `audio reset` was affected too.

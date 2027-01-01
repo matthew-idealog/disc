@@ -1,14 +1,15 @@
 use crate::qobuz::stream::QobuzStream;
 use super::unavailable::{subsonic_says_not_found, Unavailable};
-use super::seek::{skip_to, STILL_DOWNLOADING};
+use super::decode;
 use super::progressive::Download;
 use anyhow::{anyhow, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait};
 use reqwest::blocking::Client;
-use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
-use std::io::Cursor;
+use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
+
+pub const STILL_DOWNLOADING: &str = "Seek is available once the track has finished downloading.";
 
 #[derive(Clone, Debug)]
 pub struct PlaybackTrack {
@@ -268,11 +269,10 @@ impl Drop for PlaybackEngine {
 }
 
 struct PlaybackWorker {
-    _stream: OutputStream,
-    handle: OutputStreamHandle,
+    output: MixerDeviceSink,
     http: Client,
     state: Arc<Mutex<EngineState>>,
-    sink: Option<Sink>,
+    sink: Option<Player>,
     prefetch_tx: mpsc::Sender<PrefetchCommand>,
     prefetch_rx: mpsc::Receiver<PrefetchResult>,
     prepared_next: Option<PreparedTrack>,
@@ -284,7 +284,7 @@ struct PlaybackWorker {
 impl PlaybackWorker {
     fn new(state: Arc<Mutex<EngineState>>) -> Result<Self> {
         let output_name = default_output_device_name().ok();
-        let (_stream, handle) = OutputStream::try_default()
+        let output = open_default_output()
             .context("Could not open a default audio output device. If Windows has just switched audio endpoints after RDP, Bluetooth, HDMI, USB audio, or sleep/wake, wait for the endpoint to settle and run audio reset or restart DISC locally.")?;
         {
             let mut s = state.lock().expect("playback state lock");
@@ -305,8 +305,7 @@ impl PlaybackWorker {
             .context("Could not start gapless prefetch worker thread")?;
 
         Ok(Self {
-            _stream,
-            handle,
+            output,
             http,
             state,
             sink: None,
@@ -395,7 +394,7 @@ impl PlaybackWorker {
             Some(bytes) => Download::completed(bytes),
             None => start_download(&self.http, &track)?,
         };
-        let decoder = Decoder::new(download.reader()).map_err(|error| {
+        let decoder = decode::open(&download).map_err(|error| {
             // A failed download is the more useful explanation than a decode error.
             match download.error() {
                 Some(cause) => anyhow!("Could not stream {}: {}", track.label(), cause),
@@ -404,23 +403,7 @@ impl PlaybackWorker {
         })?;
         let total_duration = decoder.total_duration();
 
-        let sink = match Sink::try_new(&self.handle) {
-            Ok(sink) => sink,
-            Err(first_error) => {
-                self.reopen_default_output_stream().with_context(|| {
-                    format!(
-                        "Could not create playback sink on the existing audio output, then could not reopen the current default output device. This can happen after Windows switches from RDP Remote Audio to local speakers/headphones, or after Bluetooth/HDMI/USB audio changes. Original sink error: {}",
-                        first_error
-                    )
-                })?;
-                Sink::try_new(&self.handle).with_context(|| {
-                    format!(
-                        "Could not create playback sink after reopening the current default audio output. Try audio devices, audio reset, Windows Sound > Volume mixer, or restart DISC after logging in locally. Original sink error: {}",
-                        first_error
-                    )
-                })?
-            }
-        };
+        let sink = Player::connect_new(self.output.mixer());
 
         let volume = {
             let s = self.state.lock().expect("playback state lock");
@@ -535,7 +518,7 @@ impl PlaybackWorker {
             (track, position, was_paused, s.volume)
         };
 
-        self.restart_track_on_current_output(track, position, was_paused, volume, "queue edit")
+        self.restart_track_on_current_output(track, position, was_paused, volume)
     }
 
     fn restart_track_on_current_output(
@@ -544,23 +527,17 @@ impl PlaybackWorker {
         position: Duration,
         was_paused: bool,
         volume: u8,
-        reason: &str,
     ) -> Result<()> {
         let download = Download::completed(download_track_bytes(&self.http, &track)?);
-        let mut decoder = Decoder::new(download.reader())
+        let mut decoder = decode::open(&download)
             .with_context(|| format!("Could not decode audio for {}", track.label()))?;
+        decoder.try_seek(position).context("Could not return to the same position")?;
         let total_duration = decoder.total_duration();
 
         self.drop_sink();
 
-        let sink = Sink::try_new(&self.handle).with_context(|| {
-            format!(
-                "Could not create playback sink while restoring playback after {}. If Windows audio changed after RDP, Bluetooth, HDMI, USB audio, or sleep/wake, try audio reset or restart DISC after selecting the correct output in Windows Sound > Volume mixer.",
-                reason
-            )
-        })?;
+        let sink = Player::connect_new(self.output.mixer());
         sink.set_volume((volume as f32) / 100.0);
-        skip_to(&mut decoder, position);
         sink.append(decoder);
         if was_paused {
             sink.pause();
@@ -588,10 +565,9 @@ impl PlaybackWorker {
     }
 
     fn reopen_default_output_stream(&mut self) -> Result<String> {
-        let (stream, handle) = OutputStream::try_default()
+        let output = open_default_output()
             .context("Could not reopen the current default audio output device. Windows may still be holding or switching an endpoint such as RDP Remote Audio; check Sound settings/Volume mixer, then run audio reset again or restart DISC locally.")?;
-        self._stream = stream;
-        self.handle = handle;
+        self.output = output;
         let output_name = default_output_device_name().unwrap_or_else(|_| "current default output device".to_string());
         let mut s = self.state.lock().expect("playback state lock");
         s.current_output_name = Some(output_name.clone());
@@ -634,7 +610,7 @@ impl PlaybackWorker {
 
         if should_resume {
             if let Some(track) = track {
-                if let Err(error) = self.restart_track_on_current_output(track, position, was_paused, volume, "audio reset") {
+                if let Err(error) = self.restart_track_on_current_output(track, position, was_paused, volume) {
                     let message = format!(
                         "Audio reset reopened the current default output, but could not restore playback: {}. Try play again, audio reset, or restart DISC after confirming the Windows output device.",
                         error
@@ -817,9 +793,9 @@ impl PlaybackWorker {
         };
         // Reading ahead on a partial file would block until the network caught up.
         let download = download.filter(Download::is_complete).context(STILL_DOWNLOADING)?;
-        let mut decoder = Decoder::new(download.reader()).context("Could not seek in this track")?;
-        skip_to(&mut decoder, position);
-        let sink = Sink::try_new(&self.handle).context("Could not seek: no playback sink")?;
+        let mut decoder = decode::open(&download).context("Could not seek in this track")?;
+        decoder.try_seek(position).context("Could not seek in this track")?;
+        let sink = Player::connect_new(self.output.mixer());
         sink.set_volume((volume as f32) / 100.0);
         if paused {
             sink.pause();
@@ -992,7 +968,7 @@ impl PlaybackWorker {
             return;
         }
 
-        match Decoder::new(Cursor::new(prepared.bytes.clone())) {
+        match decode::open(&Download::completed(prepared.bytes.clone())) {
             Ok(decoder) => {
                 if let Some(sink) = &self.sink {
                     sink.append(decoder);
@@ -1043,14 +1019,25 @@ fn probe_audio_status(active_output: Option<String>, last_reset_error: Option<St
     }
 }
 
+fn open_default_output() -> Result<MixerDeviceSink> {
+    // rodio's own choice of buffer is too big for some devices, Bluetooth speakers among them.
+    let mut output = DeviceSinkBuilder::from_default_device()
+        .and_then(|builder| builder.with_buffer_size(cpal::BufferSize::Default).open_stream())
+        .or_else(|_| DeviceSinkBuilder::open_default_sink())?;
+    // rodio otherwise prints a warning whenever an output is replaced.
+    output.log_on_drop(false);
+    Ok(output)
+}
+
 fn default_output_device_name() -> Result<String> {
     let host = cpal::default_host();
     let device = host
         .default_output_device()
         .ok_or_else(|| anyhow!("No default output audio device is currently reported by the OS"))?;
-    device
-        .name()
-        .context("Could not read the default output device name")
+    let description = device
+        .description()
+        .context("Could not read the default output device name")?;
+    Ok(description.name().to_string())
 }
 
 fn output_device_names() -> Result<Vec<String>> {
@@ -1060,7 +1047,7 @@ fn output_device_names() -> Result<Vec<String>> {
         .context("Could not enumerate output audio devices")?;
     let mut names = Vec::new();
     for device in devices {
-        names.push(device.name().unwrap_or_else(|_| "unknown output device".to_string()));
+        names.push(device.description().map_or_else(|_| "unknown output device".to_string(), |it| it.name().to_string()));
     }
     names.sort();
     names.dedup();
@@ -1094,7 +1081,7 @@ fn prefetch_worker_loop(
 }
 
 fn validate_preloaded_audio(bytes: &[u8]) -> std::result::Result<Option<Duration>, String> {
-    Decoder::new(Cursor::new(bytes.to_vec()))
+    decode::open(&Download::completed(bytes.to_vec()))
         .map(|decoder| decoder.total_duration())
         .map_err(|error| error.to_string())
 }

@@ -53,16 +53,18 @@ own module rather than adding more inline code to `engine.rs`.
 Still open: gapless preload and audio reset download the whole file first, and seeking waits for
 the download to finish.
 
-### TD-3 — Audio output is 16-bit, so Qobuz hi-res is not played at full resolution
-**Violates:** nothing structural; a limitation of the audio library.
+### TD-3 — Output is resampled to the device's rate, so Qobuz hi-res is not played at full resolution
+**Violates:** nothing structural; a missing feature.
 
-rodio 0.19 decodes FLAC to `i16`, discarding the low 8 bits of 24-bit streams, and resamples to
-the output device's rate by linear interpolation. cpal 0.15.3 never changes the device's rate for
-output. So Qobuz `auto` quality picks the CD tier on a 48 kHz device.
+Decoding keeps 24 bits since the rodio 0.23 upgrade, but rodio still resamples to the output
+device's current rate by linear interpolation. So Qobuz `auto` quality picks the CD tier on a
+48 kHz device.
 
-The sink accepts `f32` sources, so decoding FLAC ourselves should keep 24 bits without upgrading
-rodio (not yet tried). Matching the device to the track's rate needs CoreAudio calls of our own,
-or a newer cpal. Related to TD-2: a hi-res track can be well over 100 MB.
+cpal 0.18 can set the device's rate on macOS when the output is opened, so matching it to the track
+means reopening the output whenever the rate changes. That breaks gapless between different rates
+and affects other apps, so it should be a setting. `auto` would then need the rates the device
+supports, not its current one. On Windows cpal uses shared mode, where the system picks the rate.
+Related to TD-2: a hi-res track can be well over 100 MB.
 
 **Status:** open. Logged 2026-12-30.
 
