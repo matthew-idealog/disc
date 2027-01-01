@@ -18,7 +18,7 @@ This reference covers the current DISC TUI and CLI command set. Commands are cas
 | `[` / `]` | Previous / next page for the active list. |
 | `page <n>` | Jump to a page in the active list. |
 
-Reserved aliases that should not be used as server aliases: `h`, `k`, `kill`, `cancel`, `all`, `s`, `al`, `ar`, `art`, `tr`, `i`, `sh`, `so`, `unsh`, `v`, `qf`, `quality`, `ss`, `rs`, `msg`, `pl`, `diag`, `doc`, `gap`, `gapless`, `mk`, `media`, `media-keys`, and `audio`.
+Reserved aliases that should not be used as server aliases: `h`, `k`, `kill`, `cancel`, `all`, `s`, `al`, `ar`, `art`, `tr`, `i`, `sh`, `so`, `unsh`, `v`, `qf`, `quality`, `qi`, `ss`, `rs`, `msg`, `pl`, `diag`, `doc`, `gap`, `gapless`, `mk`, `media`, `media-keys`, and `audio`.
 
 ## CLI commands
 
@@ -167,7 +167,7 @@ Wildcard searches use `*` for any number of characters and `?` for one character
 | `sort <key> [asc|desc]` | Sort the active results. |
 | `sort results <key> [asc|desc]` | Explicitly sort the current results. |
 | `info <n>`, `details <n>` | Show metadata, audio quality and actions for result number `n`. For a Subsonic album this looks up its tracks. |
-| `quality`, `quality on/off/status` | Show each track's format at the end of search results, e.g. `[FLAC 24/96]` or `[MP3 320 kbps]`. Qobuz shows the best available. Subsonic albums are left blank. The status panel always shows the playing track's quality, and `→ 48 kHz` if it is being resampled. |
+| `quality info on/off/status`, `qi on/off/status` | Bare `qi` toggles. Show each track's format at the end of search results, e.g. `[FLAC 24/96]` or `[MP3 320 kbps]`. Qobuz shows the best available. Subsonic albums are left blank. The status panel always shows the playing track's quality, and `→ 48 kHz` if it is being resampled; with quality info on it adds, for example, `(24/192 available)` when Qobuz has a better version than the one playing. |
 | `star <n...>`, `unstar <n...>` | Star or unstar supported result items. |
 | `dl <n...>`, `download <n...>` | Download selected result items. |
 

@@ -945,7 +945,7 @@ fn home_help_topic(number: usize) -> Option<(&'static str, Vec<String>)> {
         9 => vec![
             "# Other configuration",
             "Use `qf` / `queue-follow` to toggle whether queue-affecting result commands automatically show the queue.",
-            "Use `quality` to toggle each track's format and bitrate or resolution in search results; the status panel always shows it for the playing track.",
+            "Use `qi` / `quality info` to toggle each track's format and bitrate or resolution in search results, and a note in the status panel when Qobuz has a better version than the one playing.",
             "Use `gap` / `gapless` to toggle the gapless playback preference.",
             "Use `mk` / `media-keys` to toggle OS media controls and now-playing metadata publishing.",
             "Use `msg on/off` to show or hide the bottom message panel.",

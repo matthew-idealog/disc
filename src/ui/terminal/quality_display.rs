@@ -1,4 +1,4 @@
-//! Audio quality on screen: the `quality` setting, the status panel and `info` on an album.
+//! Audio quality on screen: the `quality info` setting, the status panel and `info` on an album.
 
 use super::{on_off, AppState};
 use crate::audio_quality::{khz, AudioQuality};
@@ -7,39 +7,58 @@ use crate::qobuz;
 use crate::subsonic::client::{QueueTrack, ResultKind, SearchResultItem};
 use anyhow::Result;
 
-/// Returns `Ok(false)` if `command` is not `quality`.
+/// Returns `Ok(false)` if `command` is not `quality info` or `qi`.
 pub(super) fn handle_quality_command(app: &mut AppState, command: &str) -> Result<bool> {
     let words: Vec<String> = command.split_whitespace().map(str::to_lowercase).collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let shown = match words.as_slice() {
-        ["quality"] | ["quality", "toggle"] => !app.config.show_quality,
-        ["quality", "on"] => true,
-        ["quality", "off"] => false,
-        ["quality", "status"] => {
-            app.push_message(format!("Quality in search results is {}.", on_off(app.config.show_quality)));
-            return Ok(true);
-        }
-        ["quality", ..] => {
-            app.push_message("Usage: quality, quality on, quality off, or quality status. For the Qobuz limit use qb quality.".to_string());
-            return Ok(true);
-        }
+    let value = match words.as_slice() {
+        ["qi", value @ ..] | ["quality", "info", value @ ..] => value,
+        ["quality", ..] => &["?"],
         _ => return Ok(false),
+    };
+    let shown = match value {
+        [] | ["toggle"] => !app.config.show_quality,
+        ["on"] => true,
+        ["off"] => false,
+        ["status"] => {
+            app.push_message(format!("Quality info is {}.", on_off(app.config.show_quality)));
+            return Ok(true);
+        }
+        _ => {
+            app.push_message("Usage: quality info on/off/status, or qi on/off/status. For the Qobuz limit use qb quality.".to_string());
+            return Ok(true);
+        }
     };
     app.config.show_quality = shown;
     app.persist_config()?;
-    app.push_message(format!("Quality in search results is now {}.", on_off(shown)));
+    app.push_message(format!("Quality info is now {}.", on_off(shown)));
     Ok(true)
 }
 
 /// The playing track's format, and the output rate when the audio is being resampled.
+/// Quality info adds what Qobuz has on offer when it delivered something else.
 pub(super) fn playing_quality(app: &AppState, snapshot: &PlaybackSnapshot) -> Option<String> {
     let playing = snapshot.current.as_ref()?;
     let is_playing = |track: &&QueueTrack| track.id == playing.id && track.server_alias == playing.server_alias;
-    let source = match qobuz::is_qobuz_alias(&playing.server_alias) {
-        true => qobuz::stream::delivered_format(&playing.id),
-        false => app.queue.iter().find(is_playing).and_then(|track| track.quality().long()),
+    let listed = app.queue.iter().find(is_playing).map(QueueTrack::quality).unwrap_or_default();
+    let (source, available) = match qobuz::is_qobuz_alias(&playing.server_alias) {
+        true => {
+            let delivered = qobuz::stream::delivered_format(&playing.id);
+            let available = delivered.as_deref().and_then(|delivered| better_available(&listed, delivered));
+            (delivered, available.filter(|_| app.config.show_quality))
+        }
+        false => (listed.long(), None),
     };
-    describe_playing(source, snapshot.source_rate_hz, snapshot.output_rate_hz)
+    let text = describe_playing(source, snapshot.source_rate_hz, snapshot.output_rate_hz)?;
+    Some(match available {
+        Some(available) => format!("{} ({} available)", text, available),
+        None => text,
+    })
+}
+
+fn better_available(best: &AudioQuality, delivered: &str) -> Option<String> {
+    let resolution = AudioQuality { format: None, bit_rate_kbps: None, ..best.clone() };
+    resolution.short().filter(|_| best.long().as_deref() != Some(delivered))
 }
 
 fn describe_playing(source: Option<String>, source_rate: Option<u32>, output_rate: Option<u32>) -> Option<String> {
@@ -81,5 +100,14 @@ mod tests {
         let mp3 = Some("MP3 320 kbps".to_string());
         assert_eq!(describe_playing(mp3, Some(44_100), Some(48_000)).unwrap(), "MP3 320 kbps 44.1 kHz → 48 kHz");
         assert_eq!(describe_playing(None, None, Some(48_000)), None);
+    }
+
+    #[test]
+    fn the_best_version_is_mentioned_only_when_it_was_not_delivered() {
+        let format = Some("flac".to_string());
+        let best = AudioQuality { format, bit_depth: Some(24), sample_rate_hz: Some(192_000), bit_rate_kbps: None };
+        assert_eq!(better_available(&best, "FLAC 16-bit/44.1 kHz").unwrap(), "24/192");
+        assert_eq!(better_available(&best, "FLAC 24-bit/192 kHz"), None);
+        assert_eq!(better_available(&AudioQuality::default(), "FLAC 16-bit/44.1 kHz"), None);
     }
 }

@@ -115,7 +115,7 @@ pub struct AppConfig {
     pub advanced_status: bool,
     #[serde(default = "default_queue_follow")]
     pub queue_follow: bool,
-    /// Adds each track's audio quality to search results.
+    /// Quality info: adds audio quality to search results, and what Qobuz has to the status panel.
     #[serde(default)]
     pub show_quality: bool,
     #[serde(default)]
@@ -134,11 +134,11 @@ pub struct AppConfig {
 
 
 pub fn is_reserved_server_alias(alias: &str) -> bool {
-    matches!(alias.trim().to_lowercase().as_str(), "h" | "k" | "kill" | "cancel" | "timeout" | "server-timeout" | "all" | "s" | "al" | "ar" | "art" | "tr" | "i" | "sh" | "so" | "unsh" | "v" | "qf" | "quality" | "ss" | "rs" | "msg" | "pl" | "diag" | "doc" | "gap" | "gapless" | "mk" | "media" | "media-keys" | "mediakeys" | "qb" | "qobuz")
+    matches!(alias.trim().to_lowercase().as_str(), "h" | "k" | "kill" | "cancel" | "timeout" | "server-timeout" | "all" | "s" | "al" | "ar" | "art" | "tr" | "i" | "sh" | "so" | "unsh" | "v" | "qf" | "quality" | "qi" | "ss" | "rs" | "msg" | "pl" | "diag" | "doc" | "gap" | "gapless" | "mk" | "media" | "media-keys" | "mediakeys" | "qb" | "qobuz")
 }
 
 pub fn reserved_server_aliases_label() -> &'static str {
-    "h, k, kill, cancel, timeout, server-timeout, all, s, al, ar, art, tr, i, sh, so, unsh, v, qf, quality, ss, rs, msg, pl, diag, doc, gap, gapless, mk, media, media-keys, qb, qobuz"
+    "h, k, kill, cancel, timeout, server-timeout, all, s, al, ar, art, tr, i, sh, so, unsh, v, qf, quality, qi, ss, rs, msg, pl, diag, doc, gap, gapless, mk, media, media-keys, qb, qobuz"
 }
 
 impl Default for AppConfig {
