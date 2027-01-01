@@ -286,6 +286,7 @@ fn armed_gapless() -> Player {
 fn assert_hands_over(player: &mut Player) {
     player.run_until("the handoff is reported", |player| player.state().gapless_started.is_some());
     assert_eq!(player.state().current.as_ref().unwrap().id, "second");
+    assert_eq!(player.state().source_rate, Some(flac::RATE));
     let lag = player.run_until("the first track's audio ends", |player| player.sources_left() == 1);
     assert_near(lag, 0.0);
     player.assert_audio_ends_in(flac_seconds(1.0));

@@ -1,4 +1,5 @@
 mod app;
+mod audio_quality;
 mod config;
 mod media_controls;
 mod playback;

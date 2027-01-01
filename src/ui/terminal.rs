@@ -2,9 +2,11 @@ mod music_source;
 mod qobuz_browse;
 mod qobuz_command;
 mod qobuz_playlist_edit;
+mod quality_display;
 mod queue_advance;
 mod scan_command;
 
+use crate::audio_quality::khz;
 use crate::config::model::{is_reserved_server_alias, reserved_server_aliases_label, AppConfig, ServerConfig};
 use crate::config::store::ConfigStore;
 use crate::media_controls::{MediaIntegration, MediaKeyCommand, MediaPlaybackStatus, NowPlaying};
@@ -13,6 +15,7 @@ use crate::qobuz::{self, catalog::QobuzCatalog, stream::QobuzStream};
 use music_source::MusicSource;
 use queue_advance::{advance_after_finish, skip_unavailable};
 use qobuz_browse::{parse_browse, run_browse};
+use quality_display::{handle_quality_command, playing_quality, result_quality};
 use crate::subsonic::client::{DownloadBinary, QueueTrack, ResultKind, SearchResultItem, SubsonicClient};
 use anyhow::Result;
 use std::io::BufRead;
@@ -503,13 +506,19 @@ fn status_panel_lines(app: &AppState) -> Vec<Line<'static>> {
                     Span::styled(label, value_style),
                 ]));
             }
-            lines.push(Line::from(vec![
+            let mut spans = vec![
                 Span::styled("Position: ", label_style),
                 Span::styled(position, value_style),
                 Span::raw(" | "),
                 Span::styled("Queue: ", label_style),
                 Span::styled(format!("{} item(s)", app.queue.len()), value_style),
-            ]));
+            ];
+            if let Some(quality) = playing_quality(app, &snapshot) {
+                spans.push(Span::raw(" | "));
+                spans.push(Span::styled("Quality: ", label_style));
+                spans.push(Span::styled(quality, value_style));
+            }
+            lines.push(Line::from(spans));
             lines
         }
         None => {
@@ -936,6 +945,7 @@ fn home_help_topic(number: usize) -> Option<(&'static str, Vec<String>)> {
         9 => vec![
             "# Other configuration",
             "Use `qf` / `queue-follow` to toggle whether queue-affecting result commands automatically show the queue.",
+            "Use `quality` to toggle each track's format and bitrate or resolution in search results; the status panel always shows it for the playing track.",
             "Use `gap` / `gapless` to toggle the gapless playback preference.",
             "Use `mk` / `media-keys` to toggle OS media controls and now-playing metadata publishing.",
             "Use `msg on/off` to show or hide the bottom message panel.",
@@ -2750,6 +2760,9 @@ impl AppState {
         if show_server_suffix {
             label = format!("{} [{}]", label, item.server_alias);
         }
+        if let Some(quality) = item.quality.short().filter(|_| self.config.show_quality) {
+            label = format!("{} [{}]", label, quality);
+        }
         label
     }
 
@@ -3422,6 +3435,10 @@ async fn handle_command(app: &mut AppState, command: &str) -> Result<()> {
         return Ok(());
     }
 
+    if handle_quality_command(app, command)? {
+        return Ok(());
+    }
+
     if command.eq_ignore_ascii_case("gapless") || command.eq_ignore_ascii_case("gap") {
         handle_gapless_command(app, "toggle")?;
         return Ok(());
@@ -3589,12 +3606,12 @@ async fn handle_command(app: &mut AppState, command: &str) -> Result<()> {
     }
 
     if command.eq_ignore_ascii_case("info") || command.eq_ignore_ascii_case("details") || command.eq_ignore_ascii_case("i") {
-        show_info_command(app, "")?;
+        show_info_command(app, "").await?;
         return Ok(());
     }
 
     if let Some(rest) = command.strip_prefix("info ").or_else(|| command.strip_prefix("details ")).or_else(|| command.strip_prefix("i ")) {
-        show_info_command(app, rest.trim())?;
+        show_info_command(app, rest.trim()).await?;
         return Ok(());
     }
 
@@ -5322,7 +5339,7 @@ fn show_help(app: &mut AppState, topic: Option<&str>) {
 }
 
 
-fn show_info_command(app: &mut AppState, args: &str) -> Result<()> {
+async fn show_info_command(app: &mut AppState, args: &str) -> Result<()> {
     let target = args.trim();
     if target.is_empty() || target.eq_ignore_ascii_case("now") || target.eq_ignore_ascii_case("current") {
         show_current_track_info(app);
@@ -5343,11 +5360,11 @@ fn show_info_command(app: &mut AppState, args: &str) -> Result<()> {
     let index = number - 1;
 
     match app.selection_context {
-        Some(SelectionContext::Results) if app.results.is_some() => show_result_item_info(app, index),
+        Some(SelectionContext::Results) if app.results.is_some() => show_result_item_info(app, index).await,
         Some(SelectionContext::Queue) => show_queue_track_info(app, index),
         Some(SelectionContext::SavedQueues) => show_saved_queue_info(app, index),
         Some(SelectionContext::Recent) => show_recent_track_info(app, index),
-        _ if app.results.is_some() => show_result_item_info(app, index),
+        _ if app.results.is_some() => show_result_item_info(app, index).await,
         _ if !app.queue.is_empty() => show_queue_track_info(app, index),
         _ => app.push_message("Nothing active to inspect. Run a search, use queue, queues, or history first; or use info now for the current queue item.".to_string()),
     }
@@ -5388,7 +5405,7 @@ fn show_recent_track_info(app: &mut AppState, index: usize) {
     app.push_message("Actions: <n> replaces the queue with this track | a<n> appends | dl <n> downloads | star <n>/unstar <n> updates favourites.".to_string());
 }
 
-fn show_result_item_info(app: &mut AppState, index: usize) {
+async fn show_result_item_info(app: &mut AppState, index: usize) {
     let (total, item) = match app.results.as_ref() {
         Some(results) => {
             let total = results.items.len();
@@ -5414,6 +5431,11 @@ fn show_result_item_info(app: &mut AppState, index: usize) {
     }
     app.push_message(format!("  Server: {}{}", item.server_alias, if app.is_primary_alias(&item.server_alias) { " (primary)" } else { "" }));
     app.push_message(format!("  Playable: {}", if item.playable { "yes" } else { "no" }));
+    match result_quality(app, &item).await {
+        Ok(Some(quality)) => app.push_message(format!("  Quality: {}", quality)),
+        Ok(None) => {}
+        Err(error) => app.push_message(format!("  Quality: unavailable ({})", error)),
+    }
     app.push_message(format!("  Target id: {}", item.target_id.as_deref().filter(|value| !value.trim().is_empty()).unwrap_or("none")));
     app.push_message(result_info_actions(&item, index));
 }
@@ -5475,6 +5497,9 @@ fn push_track_info(app: &mut AppState, track: &QueueTrack, queue_index: Option<u
     }
     if let Some(bitrate) = track.bit_rate_kbps {
         format_parts.push(format!("{} kbps", bitrate));
+    }
+    if let (Some(bits), Some(hz)) = (track.bit_depth, track.sample_rate_hz) {
+        format_parts.push(format!("{}-bit/{} kHz", bits, khz(hz)));
     }
     if format_parts.is_empty() {
         app.push_message("  Format metadata: none cached yet".to_string());
@@ -9240,6 +9265,7 @@ fn queue_track_to_result_item(track: &QueueTrack) -> SearchResultItem {
         server_alias: track.server_alias.clone(),
         playable: true,
         target_id: Some(track.id.clone()),
+        quality: track.quality(),
     }
 }
 

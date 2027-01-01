@@ -18,7 +18,7 @@ This reference covers the current DISC TUI and CLI command set. Commands are cas
 | `[` / `]` | Previous / next page for the active list. |
 | `page <n>` | Jump to a page in the active list. |
 
-Reserved aliases that should not be used as server aliases: `h`, `k`, `kill`, `cancel`, `all`, `s`, `al`, `ar`, `art`, `tr`, `i`, `sh`, `so`, `unsh`, `v`, `qf`, `ss`, `rs`, `msg`, `pl`, `diag`, `doc`, `gap`, `gapless`, `mk`, `media`, `media-keys`, and `audio`.
+Reserved aliases that should not be used as server aliases: `h`, `k`, `kill`, `cancel`, `all`, `s`, `al`, `ar`, `art`, `tr`, `i`, `sh`, `so`, `unsh`, `v`, `qf`, `quality`, `ss`, `rs`, `msg`, `pl`, `diag`, `doc`, `gap`, `gapless`, `mk`, `media`, `media-keys`, and `audio`.
 
 ## CLI commands
 
@@ -111,7 +111,7 @@ Uses Qobuz's unofficial REST API with your own subscription. It can stop working
 | `qb status` | Show the quality limit and what Qobuz delivered for the current track. |
 | `qb quality auto\|mp3\|cd\|96\|192` | Set the highest quality to request. `auto` follows the output device's sample rate. A tier that is unavailable or fails to decode steps down to the next. |
 
-Play, add, explore, saved queues and `restore-session` work as for Subsonic. `star` and `unstar` add and remove Qobuz favourites. Creating, renaming, replacing and deleting Qobuz playlists, and downloads, are not available. Audio output is 16-bit, so 24-bit streams are reduced to 16-bit.
+Play, add, explore, saved queues and `restore-session` work as for Subsonic. `star` and `unstar` add and remove Qobuz favourites. Creating, renaming, replacing and deleting Qobuz playlists, and downloads, are not available. 24-bit streams keep their bit depth, but are resampled if the output device runs at a different rate.
 
 Credentials are stored unencrypted in `config.toml`, like Subsonic passwords.
 
@@ -166,7 +166,8 @@ Wildcard searches use `*` for any number of characters and `?` for one character
 | `find <text>`, `filter <text>`, `/ <text>` | Search the active list without changing it. Supports wildcards. |
 | `sort <key> [asc|desc]` | Sort the active results. |
 | `sort results <key> [asc|desc]` | Explicitly sort the current results. |
-| `info <n>`, `details <n>` | Show metadata and actions for result number `n`. |
+| `info <n>`, `details <n>` | Show metadata, audio quality and actions for result number `n`. For a Subsonic album this looks up its tracks. |
+| `quality`, `quality on/off/status` | Show each track's format at the end of search results, e.g. `[FLAC 24/96]` or `[MP3 320 kbps]`. Qobuz shows the best available. Subsonic albums are left blank. The status panel always shows the playing track's quality, and `→ 48 kHz` if it is being resampled. |
 | `star <n...>`, `unstar <n...>` | Star or unstar supported result items. |
 | `dl <n...>`, `download <n...>` | Download selected result items. |
 

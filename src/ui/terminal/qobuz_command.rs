@@ -29,7 +29,7 @@ fn show_help(app: &mut AppState) {
     app.push_message("  qb playlists (or qb pl <name>) lists your own and followed playlists.".to_string());
     app.push_message("  qb pa <name|number> [items] adds the queue (or items) to a playlist you own.".to_string());
     app.push_message("  qb pl remove <name|number> <track numbers> removes tracks after you type yes. Other edits are not supported.".to_string());
-    app.push_message("  qb status; qb quality auto|mp3|cd|96|192. Output is 16-bit, so 24-bit streams are reduced.".to_string());
+    app.push_message("  qb status; qb quality auto|mp3|cd|96|192.".to_string());
 }
 
 fn show_status(app: &mut AppState) -> Result<()> {
@@ -38,7 +38,7 @@ fn show_status(app: &mut AppState) -> Result<()> {
     let current = app.current_queue_index.and_then(|index| app.queue.get(index));
     if let Some(track) = current.filter(|track| qobuz::is_qobuz_alias(&track.server_alias)) {
         if let Some(format) = delivered_format(&track.id) {
-            let note = format!("Current track: Qobuz delivered {}; DISC outputs 16-bit.", format);
+            let note = format!("Current track: Qobuz delivered {}.", format);
             app.push_message(note);
         }
     }

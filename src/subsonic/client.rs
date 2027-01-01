@@ -1,3 +1,4 @@
+use crate::audio_quality::AudioQuality;
 use crate::config::model::ServerConfig;
 use anyhow::{anyhow, Context, Result};
 use rand::{distributions::Alphanumeric, Rng};
@@ -46,9 +47,23 @@ pub struct QueueTrack {
     pub genre: Option<String>,
     #[serde(default)]
     pub bit_rate_kbps: Option<u64>,
+    #[serde(default)]
+    pub bit_depth: Option<u64>,
+    #[serde(default)]
+    pub sample_rate_hz: Option<u64>,
 }
 
 impl QueueTrack {
+    pub fn quality(&self) -> AudioQuality {
+        AudioQuality {
+            // Qobuz tracks have no file type until they play, but a known bit depth means FLAC.
+            format: self.suffix.clone().or_else(|| self.bit_depth.map(|_| "flac".to_string())),
+            bit_depth: self.bit_depth,
+            sample_rate_hz: self.sample_rate_hz,
+            bit_rate_kbps: self.bit_rate_kbps,
+        }
+    }
+
     pub fn label(&self) -> String {
         format!("{} — {} • {} [{}]", self.title, self.artist, self.album, self.server_alias)
     }
@@ -80,6 +95,7 @@ pub struct SearchResultItem {
     pub server_alias: String,
     pub playable: bool,
     pub target_id: Option<String>,
+    pub quality: AudioQuality,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -293,6 +309,7 @@ impl SubsonicClient {
                 server_alias: self.server.alias.clone(),
                 playable: false,
                 target_id: Some(string_field(&artist, "id")),
+                quality: AudioQuality::default(),
             });
         }
 
@@ -308,6 +325,7 @@ impl SubsonicClient {
                 server_alias: self.server.alias.clone(),
                 playable: true,
                 target_id: Some(string_field(&album, "id")),
+                quality: AudioQuality::default(),
             });
         }
 
@@ -379,6 +397,7 @@ impl SubsonicClient {
             server_alias: self.server.alias.clone(),
             playable: true,
             target_id: Some(string_field(album, "id")),
+            quality: AudioQuality::default(),
         }
     }
 
@@ -508,6 +527,7 @@ impl SubsonicClient {
                 server_alias: self.server.alias.clone(),
                 playable: false,
                 target_id: Some(value.clone()),
+                quality: AudioQuality::default(),
             });
         }
 
@@ -546,6 +566,7 @@ impl SubsonicClient {
                     server_alias: self.server.alias.clone(),
                     playable: false,
                     target_id: Some(string_field(&artist, "id")),
+                    quality: AudioQuality::default(),
                 });
             }
         }
@@ -581,6 +602,7 @@ impl SubsonicClient {
                 server_alias: self.server.alias.clone(),
                 playable: false,
                 target_id: Some(string_field(&artist, "id")),
+                quality: AudioQuality::default(),
             });
         }
         for album in result.get("album").map(normalize_array).unwrap_or_default() {
@@ -595,6 +617,7 @@ impl SubsonicClient {
                 server_alias: self.server.alias.clone(),
                 playable: true,
                 target_id: Some(string_field(&album, "id")),
+                quality: AudioQuality::default(),
             });
         }
         for song in result.get("song").map(normalize_array).unwrap_or_default() {
@@ -632,6 +655,7 @@ impl SubsonicClient {
                 server_alias: self.server.alias.clone(),
                 playable: true,
                 target_id: Some(string_field(&playlist, "id")),
+                quality: AudioQuality::default(),
             });
             if out.len() >= count {
                 break;
@@ -693,6 +717,7 @@ impl SubsonicClient {
                 server_alias: self.server.alias.clone(),
                 playable: true,
                 target_id: Some(string_field(&song, "id")),
+                quality: queue_track_from_song(&song, &self.server.alias).quality(),
             })
             .collect())
     }
@@ -741,6 +766,7 @@ impl SubsonicClient {
                 server_alias: self.server.alias.clone(),
                 playable: true,
                 target_id: Some(string_field(&album, "id")),
+                quality: AudioQuality::default(),
             })
             .collect())
     }
@@ -786,6 +812,7 @@ impl SubsonicClient {
                 server_alias: self.server.alias.clone(),
                 playable: true,
                 target_id: if album_id.trim().is_empty() { None } else { Some(album_id) },
+                quality: AudioQuality::default(),
             });
         }
 
@@ -909,6 +936,7 @@ fn search_song_to_item(song: &Value, server_alias: &str) -> SearchResultItem {
         server_alias: server_alias.to_string(),
         playable: true,
         target_id: Some(string_field(song, "id")),
+        quality: queue_track_from_song(song, server_alias).quality(),
     }
 }
 
@@ -926,6 +954,9 @@ fn queue_track_from_song(song: &Value, server_alias: &str) -> QueueTrack {
         year: optional_u64_field(song, "year"),
         genre: optional_string_field(song, "genre"),
         bit_rate_kbps: optional_u64_field(song, "bitRate"),
+        // Only OpenSubsonic servers send these two.
+        bit_depth: optional_u64_field(song, "bitDepth"),
+        sample_rate_hz: optional_u64_field(song, "samplingRate"),
     }
 }
 

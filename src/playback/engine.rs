@@ -51,6 +51,10 @@ pub struct PlaybackSnapshot {
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
     pub output_device: Option<String>,
+    /// The track's own sample rate, known once it is playing.
+    pub source_rate_hz: Option<u32>,
+    /// The rate the output runs at; anything else is resampled to it.
+    pub output_rate_hz: Option<u32>,
     pub error: Option<String>,
     pub just_finished: bool,
     pub gapless_started: Option<PlaybackTrack>,
@@ -76,6 +80,8 @@ struct EngineState {
     paused_accumulated: Duration,
     pause_started_at: Option<Instant>,
     duration: Option<Duration>,
+    source_rate: Option<u32>,
+    output_rate: Option<u32>,
     volume: u8,
     current_output_name: Option<String>,
     last_audio_reset_error: Option<String>,
@@ -98,6 +104,8 @@ impl EngineState {
             paused_accumulated: Duration::ZERO,
             pause_started_at: None,
             duration: None,
+            source_rate: None,
+            output_rate: None,
             volume: 80,
             current_output_name: None,
             last_audio_reset_error: None,
@@ -142,6 +150,7 @@ struct PreparedTrack {
     track: PlaybackTrack,
     bytes: Vec<u8>,
     duration: Option<Duration>,
+    sample_rate: u32,
 }
 
 pub struct PlaybackEngine {
@@ -289,6 +298,7 @@ impl PlaybackWorker {
         {
             let mut s = state.lock().expect("playback state lock");
             s.current_output_name = output_name;
+            s.output_rate = Some(output.config().sample_rate().get());
             s.last_audio_reset_error = None;
         }
         let http = Client::builder()
@@ -368,6 +378,7 @@ impl PlaybackWorker {
             s.paused_accumulated = Duration::ZERO;
             s.pause_started_at = None;
             s.duration = None;
+            s.source_rate = None;
             s.error = None;
             s.last_audio_reset_error = None;
             s.just_finished = false;
@@ -402,6 +413,7 @@ impl PlaybackWorker {
             }
         })?;
         let total_duration = decoder.total_duration();
+        let sample_rate = decoder.sample_rate().get();
 
         let sink = Player::connect_new(self.output.mixer());
 
@@ -422,6 +434,7 @@ impl PlaybackWorker {
         s.paused_accumulated = Duration::ZERO;
         s.pause_started_at = None;
         s.duration = total_duration;
+        s.source_rate = Some(sample_rate);
         s.error = None;
         s.last_audio_reset_error = None;
         s.just_finished = false;
@@ -533,6 +546,7 @@ impl PlaybackWorker {
             .with_context(|| format!("Could not decode audio for {}", track.label()))?;
         decoder.try_seek(position).context("Could not return to the same position")?;
         let total_duration = decoder.total_duration();
+        let sample_rate = decoder.sample_rate().get();
 
         self.drop_sink();
 
@@ -554,6 +568,7 @@ impl PlaybackWorker {
         s.pause_started_at = if was_paused { Some(now) } else { None };
         s.paused_accumulated = Duration::ZERO;
         s.duration = total_duration;
+        s.source_rate = Some(sample_rate);
         s.state = if was_paused { PlaybackState::Paused } else { PlaybackState::Playing };
         s.error = None;
         s.last_audio_reset_error = None;
@@ -571,6 +586,7 @@ impl PlaybackWorker {
         let output_name = default_output_device_name().unwrap_or_else(|_| "current default output device".to_string());
         let mut s = self.state.lock().expect("playback state lock");
         s.current_output_name = Some(output_name.clone());
+        s.output_rate = Some(self.output.config().sample_rate().get());
         s.last_audio_reset_error = None;
         Ok(output_name)
     }
@@ -651,8 +667,8 @@ impl PlaybackWorker {
             self.requested_prefetch = None;
             match result.result {
                 Ok(bytes) => {
-                    let duration = match validate_preloaded_audio(&bytes) {
-                        Ok(duration) => duration,
+                    let (duration, sample_rate) = match validate_preloaded_audio(&bytes) {
+                        Ok(valid) => valid,
                         Err(message) => {
                             self.prepared_next = None;
                             self.mark_transient_error(format!(
@@ -667,6 +683,7 @@ impl PlaybackWorker {
                         track: result.track,
                         bytes,
                         duration,
+                        sample_rate,
                     });
                 }
                 Err(message) => {
@@ -742,6 +759,7 @@ impl PlaybackWorker {
         s.pause_started_at = None;
         s.paused_accumulated = Duration::ZERO;
         s.duration = None;
+        s.source_rate = None;
         s.error = None;
         s.just_finished = false;
         s.gapless_started = None;
@@ -827,6 +845,7 @@ impl PlaybackWorker {
         s.pause_started_at = None;
         s.paused_accumulated = Duration::ZERO;
         s.duration = None;
+        s.source_rate = None;
         s.just_finished = false;
         s.gapless_started = None;
         s.finished_reported = false;
@@ -845,6 +864,7 @@ impl PlaybackWorker {
         s.pause_started_at = None;
         s.paused_accumulated = Duration::ZERO;
         s.duration = None;
+        s.source_rate = None;
         s.just_finished = false;
         s.gapless_started = None;
         s.finished_reported = false;
@@ -921,6 +941,7 @@ impl PlaybackWorker {
                 s.paused_accumulated = Duration::ZERO;
                 s.pause_started_at = None;
                 s.duration = queued.duration;
+                s.source_rate = Some(queued.sample_rate);
                 s.state = PlaybackState::Playing;
                 s.just_finished = false;
                 s.gapless_started = Some(queued.track);
@@ -1080,9 +1101,9 @@ fn prefetch_worker_loop(
     }
 }
 
-fn validate_preloaded_audio(bytes: &[u8]) -> std::result::Result<Option<Duration>, String> {
+fn validate_preloaded_audio(bytes: &[u8]) -> std::result::Result<(Option<Duration>, u32), String> {
     decode::open(&Download::completed(bytes.to_vec()))
-        .map(|decoder| decoder.total_duration())
+        .map(|decoder| (decoder.total_duration(), decoder.sample_rate().get()))
         .map_err(|error| error.to_string())
 }
 
@@ -1155,6 +1176,8 @@ fn playback_snapshot_from_state(
         },
         duration_ms: s.duration.map(|d| d.as_millis() as u64),
         output_device: s.current_output_name.clone(),
+        source_rate_hz: s.source_rate,
+        output_rate_hz: s.output_rate,
         error,
         just_finished,
         gapless_started,

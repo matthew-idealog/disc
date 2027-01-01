@@ -4,6 +4,8 @@
 
 - 24-bit FLAC keeps its full bit depth instead of being cut to 16-bit. It is still resampled when the output device runs at a different rate.
 - Faster seeking in FLAC tracks.
+- The status panel shows the playing track's audio quality, and the output rate when it is being resampled.
+- `quality on` adds each track's format to search results; `info <n>` shows it for one result.
 
 ## 0.1.0-rc.23
 

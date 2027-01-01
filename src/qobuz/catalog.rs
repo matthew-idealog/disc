@@ -1,6 +1,7 @@
 //! Qobuz catalogue search and browsing, mapped onto DISC's result and queue types.
 
 use super::{api, ALIAS};
+use crate::audio_quality::AudioQuality;
 use crate::config::model::QobuzConfig;
 use crate::subsonic::client::{QueueTrack, ResultKind, SearchResultItem};
 use anyhow::{anyhow, Context, Result};
@@ -151,21 +152,32 @@ impl QobuzCatalog {
 }
 
 pub fn track_result(track: &QueueTrack) -> SearchResultItem {
-    result(
+    let item = result(
         ResultKind::Track,
         track.title.clone(),
         format!("{} • {}", track.artist, track.album),
         Some(track.id.clone()),
-    )
+    );
+    SearchResultItem { quality: track.quality(), ..item }
 }
 
 pub(super) fn album_result(album: &Value) -> SearchResultItem {
-    result(
+    let item = result(
         ResultKind::Album,
         full_title(album),
         text(&album["artist"]["name"]),
         id_of(album),
-    )
+    );
+    // The best on offer; what is delivered depends on `qb quality`.
+    let (bit_depth, sample_rate_hz) = best_resolution(album);
+    let format = bit_depth.map(|_| "flac".to_string());
+    SearchResultItem { quality: AudioQuality { format, bit_depth, sample_rate_hz, bit_rate_kbps: None }, ..item }
+}
+
+/// Bit depth and sample rate in Hz.
+fn best_resolution(item: &Value) -> (Option<u64>, Option<u64>) {
+    let hz = item["maximum_sampling_rate"].as_f64().map(|khz| (khz * 1000.0).round() as u64);
+    (item["maximum_bit_depth"].as_u64(), hz)
 }
 
 pub(super) fn artist_result(artist: &Value) -> SearchResultItem {
@@ -180,6 +192,7 @@ pub(super) fn result(kind: ResultKind, title: String, subtitle: String, target_i
         server_alias: ALIAS.to_string(),
         playable: true,
         target_id,
+        quality: AudioQuality::default(),
     }
 }
 
@@ -190,13 +203,14 @@ pub(super) fn queue_track(track: &Value, parent: Option<&Value>) -> QueueTrack {
         .as_str()
         .or_else(|| album["artist"]["name"].as_str())
         .unwrap_or("Unknown artist");
+    let (bit_depth, sample_rate_hz) = best_resolution(track);
     QueueTrack {
         id: id_of(track).unwrap_or_default(),
         title: full_title(track),
         artist: artist.to_string(),
         album: full_title(album),
         server_alias: ALIAS.to_string(),
-        // Format is chosen at play time, so none is recorded here.
+        // File type is chosen at play time, so none is recorded here.
         suffix: None,
         content_type: None,
         duration_seconds: track["duration"].as_u64(),
@@ -207,6 +221,8 @@ pub(super) fn queue_track(track: &Value, parent: Option<&Value>) -> QueueTrack {
             .and_then(|year| year.parse().ok()),
         genre: album["genre"]["name"].as_str().map(str::to_string),
         bit_rate_kbps: None,
+        bit_depth,
+        sample_rate_hz,
     }
 }
 
@@ -257,5 +273,13 @@ mod tests {
         assert_eq!(parse_search("al blue*"), Some((SearchKind::Albums, "blue".to_string())));
         assert_eq!(parse_search("rec 20"), None);
         assert_eq!(parse_search("s"), None);
+    }
+
+    #[test]
+    fn results_carry_the_best_resolution() {
+        let hires = json!({"id": 1, "title": "T", "maximum_bit_depth": 24, "maximum_sampling_rate": 44.1});
+        assert_eq!(album_result(&hires).quality.short().unwrap(), "FLAC 24/44.1");
+        assert_eq!(track_result(&queue_track(&hires, None)).quality.short().unwrap(), "FLAC 24/44.1");
+        assert_eq!(album_result(&json!({"id": 1, "title": "T"})).quality.short(), None);
     }
 }
