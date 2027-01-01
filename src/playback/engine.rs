@@ -1213,3 +1213,6 @@ fn wall_position_ms(s: &EngineState) -> u64 {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
